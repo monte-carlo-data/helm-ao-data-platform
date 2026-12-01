@@ -1,6 +1,9 @@
 -- Fill the span cost inputs that 0039 added.
 --
--- Supersedes 0027. The SELECT is 0027's, plus four columns:
+-- Supersedes 0027. The SELECT is 0027's, plus four columns. It also changes
+-- prompt_tokens, completion_tokens and total_tokens from CAST to
+-- accurateCastOrNull, so a negative, oversized, fractional or array count now
+-- reads NULL where 0027 wrapped, truncated or failed the insert. The new columns:
 --   * new_input_tokens: the input tokens not served from the prompt cache.
 --   * cache_read_input_tokens and cache_write_input_tokens: the prompt-cache
 --     reads and writes.
@@ -19,9 +22,9 @@
 -- the source then reports input without the cache.
 --
 -- Every token and cache count uses accurateCastOrNull, so a count that is
--- negative, an array or not a number reads as NULL. A raising SELECT fails the
--- source INSERT into otel_traces and halts span ingestion cluster-wide, so
--- every expression here must stay total.
+-- negative, oversized, fractional, an array or not a number reads as NULL.
+-- A raising SELECT fails the source INSERT into otel_traces and halts span
+-- ingestion cluster-wide, so every expression here must stay total.
 --
 -- Keep the prompt, text and tool_calls arms in lockstep with the backend's
 -- native read template. Two differences are deliberate; do not sync them
@@ -41,7 +44,8 @@
 -- place would regress the view on every upgrade.
 --
 -- Forward-only: MODIFY QUERY affects new inserts only. Rows written before
--- it keep NULL and '' in these columns until the TTL drops them.
+-- it keep NULL and '' in these columns until the TTL drops them, unless a
+-- platform trace export backfill re-sends them.
 
 ALTER TABLE otel_traces.spans_normalized_mv ON CLUSTER '{cluster}'
 MODIFY QUERY
