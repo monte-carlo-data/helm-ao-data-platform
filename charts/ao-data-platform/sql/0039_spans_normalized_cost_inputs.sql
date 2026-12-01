@@ -8,9 +8,8 @@
 -- query_id is the warehouse query a SQL execution span ran. It is '' on
 -- every other span.
 --
--- The view that fills spans_normalized does not write these columns yet, so
--- they read NULL and '' until it does. Metadata-only: existing parts are not
--- rewritten.
+-- 0040's view fills them on new rows. Rows written before it read NULL and
+-- ''. Metadata-only: existing parts are not rewritten.
 ALTER TABLE otel_traces.spans_normalized ON CLUSTER '{cluster}'
     ADD COLUMN IF NOT EXISTS new_input_tokens Nullable(UInt32),
     ADD COLUMN IF NOT EXISTS cache_read_input_tokens Nullable(UInt32),
