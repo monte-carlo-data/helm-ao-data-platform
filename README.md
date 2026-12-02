@@ -692,6 +692,8 @@ CircleCI runs on every push:
 
 ### Schema SQL
 
+`spans_normalized.user_name` resolves end-user identity when queried, including for existing spans. It uses the first nonempty value from resource `user_name`, resource `snow.user.name`, span `montecarlo.user_name`, and span `user.id`. Missing identity is an empty string. The `spans` view exposes the same field. Installing this schema does not rewrite existing span data. A chart rollback retains the added column and view definition.
+
 Monte Carlo maintains the schema and its per-table grants outside this repository. The files in `charts/ao-data-platform/sql/` are a generated copy: the SQL files and `grants.yaml`. Don't edit, add or remove them here. To propose a change, open an issue that describes it instead of a PR that edits these files.
 
 A schema change arrives as a new file. The schema job re-runs every file on each install and upgrade. `CREATE … IF NOT EXISTS` skips objects that already exist, so editing one would only change fresh installs. When a new file replaces a view's `SELECT`, the earlier file's statement is emptied and its comments are kept.
