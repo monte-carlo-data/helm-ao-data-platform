@@ -214,6 +214,9 @@ class FeedbackStorageTests(unittest.TestCase):
         cls.execute(
             "INSERT INTO otel_traces.agent_feedback (service_name, agent_mcon, request_id, positive, has_comment, submitted_at, collected_at) VALUES ('upgrade-seed', 'existing-agent', 'request', true, false, now64(6), now64(6))"
         )
+        cls.execute(
+            "INSERT INTO otel_traces.llm_batches (batch_id, status) VALUES ('00000000-0000-0000-0000-000000000041', 'pending')"
+        )
         cls.apply([path for path in paths if int(path.name[:4]) > 29])
 
     def setUp(self):
@@ -987,6 +990,35 @@ class FeedbackStorageTests(unittest.TestCase):
         for name, _, _, expected in cases:
             with self.subTest(case=name):
                 self.assertEqual(rows[spans[name]["SpanId"]], expected)
+
+    def test_batch_wait_column_is_nullable_for_existing_and_older_writers(self):
+        # The worker defaults a NULL wait; a non-null default such as 0 would
+        # close every batch from an older writer out at once.
+        self.assertEqual(
+            self.execute(
+                f"SELECT type FROM system.columns WHERE database = '{self.database}' AND table = 'llm_batches' AND name = 'max_wait_seconds'"
+            ),
+            [{"type": "Nullable(UInt32)"}],
+        )
+        older, newer = str(uuid.uuid4()), str(uuid.uuid4())
+        self.execute(
+            f"INSERT INTO otel_traces.llm_batches (batch_id, status) VALUES ('{older}', 'pending');"
+            f"INSERT INTO otel_traces.llm_batches (batch_id, status, max_wait_seconds) VALUES ('{newer}', 'pending', 240)"
+        )
+        waits = {
+            row["batch_id"]: row["max_wait_seconds"]
+            for row in self.execute(
+                f"SELECT toString(batch_id) AS batch_id, max_wait_seconds FROM otel_traces.llm_batches WHERE batch_id IN ('00000000-0000-0000-0000-000000000041', '{older}', '{newer}')"
+            )
+        }
+        self.assertEqual(
+            waits,
+            {
+                "00000000-0000-0000-0000-000000000041": None,
+                older: None,
+                newer: 240,
+            },
+        )
 
     def test_upgrade_is_repeatable_and_preserves_existing_writer(self):
         migrated = self.execute(
