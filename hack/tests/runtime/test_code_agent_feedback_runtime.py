@@ -221,30 +221,6 @@ class FeedbackStorageTests(unittest.TestCase):
         self.target = uuid.uuid4().hex
         self.day = datetime.now(UTC).date()
 
-    def test_user_identity_is_resolved_in_both_span_reads(self):
-        cases = [
-            (
-                {"user_name": "normalized", "snow.user.name": "cortex"},
-                {"montecarlo.user_name": "genie"},
-                "normalized",
-            ),
-            ({"snow.user.name": "cortex"}, {"montecarlo.user_name": "genie"}, "cortex"),
-            ({"snow.user.name": ""}, {"montecarlo.user_name": "genie"}, "genie"),
-            ({}, {"user.id": "sdk"}, "sdk"),
-            ({}, {}, ""),
-        ]
-        rows = [
-            self.span(attrs, ResourceAttributes=resource, SpanId=f"{i:016x}")
-            for i, (resource, attrs, _) in enumerate(cases)
-        ]
-        self.insert(rows)
-        for table in ("spans_normalized", "spans"):
-            result = self.execute(
-                f"SELECT span_id, user_name FROM otel_traces.{table} "
-                f"WHERE service_name = '{self.service}' ORDER BY span_id"
-            )
-            self.assertEqual([row["user_name"] for row in result], [case[2] for case in cases])
-
     def insert(self, rows, *, legacy_inference=False):
         self.execute(
             "INSERT INTO otel_traces.otel_traces FORMAT JSONEachRow\n"
@@ -1011,6 +987,30 @@ class FeedbackStorageTests(unittest.TestCase):
         for name, _, _, expected in cases:
             with self.subTest(case=name):
                 self.assertEqual(rows[spans[name]["SpanId"]], expected)
+
+    def test_user_identity_is_resolved_in_both_span_reads(self):
+        cases = [
+            (
+                {"user_name": "normalized", "snow.user.name": "cortex"},
+                {"montecarlo.user_name": "genie"},
+                "normalized",
+            ),
+            ({"snow.user.name": "cortex"}, {"montecarlo.user_name": "genie"}, "cortex"),
+            ({"snow.user.name": ""}, {"montecarlo.user_name": "genie"}, "genie"),
+            ({}, {"user.id": "sdk"}, "sdk"),
+            ({}, {}, ""),
+        ]
+        rows = [
+            self.span(attrs, ResourceAttributes=resource, SpanId=f"{i:016x}")
+            for i, (resource, attrs, _) in enumerate(cases)
+        ]
+        self.insert(rows)
+        for table in ("spans_normalized", "spans"):
+            result = self.execute(
+                f"SELECT span_id, user_name FROM otel_traces.{table} "
+                f"WHERE service_name = '{self.service}' ORDER BY span_id"
+            )
+            self.assertEqual([row["user_name"] for row in result], [case[2] for case in cases])
 
     def test_upgrade_is_repeatable_and_preserves_existing_writer(self):
         migrated = self.execute(

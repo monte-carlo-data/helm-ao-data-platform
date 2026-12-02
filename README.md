@@ -692,11 +692,9 @@ CircleCI runs on every push:
 
 ### Schema SQL
 
-`spans_normalized.user_name` resolves end-user identity when queried, including for existing spans. It uses the first nonempty value from resource `user_name`, resource `snow.user.name`, span `montecarlo.user_name`, and span `user.id`. Missing identity is an empty string. The `spans` view exposes the same field. Installing this schema does not rewrite existing span data. A chart rollback retains the added column and view definition.
-
 Monte Carlo maintains the schema and its per-table grants outside this repository. The files in `charts/ao-data-platform/sql/` are a generated copy: the SQL files and `grants.yaml`. Don't edit, add or remove them here. To propose a change, open an issue that describes it instead of a PR that edits these files.
 
-A schema change arrives as a new file. The schema job re-runs every file on each install and upgrade. `CREATE … IF NOT EXISTS` skips objects that already exist, so editing one would only change fresh installs. When a new file replaces a view's `SELECT`, the earlier file's statement is emptied and its comments are kept.
+A schema change arrives as a new file. The schema job re-runs every file on each install and upgrade. `CREATE … IF NOT EXISTS` skips objects that already exist, so editing one would only change fresh installs. When a new file sets a materialized view's `SELECT` with `MODIFY QUERY`, the earlier file's statement is emptied and its comments are kept. A plain view's `SELECT` changes with `CREATE OR REPLACE VIEW` in a new file, which swaps the view in place on every run; the file that created the view stays as it is.
 
 `sql/MANIFEST.sha256` records each file's checksum, and the lint job fails when a file differs from it, is missing, or isn't listed. A second lint step re-checks the schema rules on the shipped files: every DDL statement runs `ON CLUSTER '{cluster}'`, every table uses a path-less `Replicated*` engine, and each view has one live `MODIFY QUERY`.
 
@@ -1171,6 +1169,10 @@ opentelemetry-collector:
                 clickhouse.altinity.com/app: chop
             topologyKey: kubernetes.io/hostname
 ```
+
+## End-user identity
+
+`spans_normalized.user_name` resolves end-user identity when queried, including for existing spans. It uses the first nonempty value from resource `user_name`, resource `snow.user.name`, span `montecarlo.user_name`, and span `user.id`. Missing identity is an empty string. The `spans` view exposes the same field. Installing this schema does not rewrite existing span data. A chart rollback retains the added column and view definition.
 
 ## Code-agent feedback
 
