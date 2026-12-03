@@ -995,8 +995,10 @@ class FeedbackStorageTests(unittest.TestCase):
                 {"montecarlo.user_name": "genie"},
                 "normalized",
             ),
+            ({"user_name": "", "snow.user.name": "cortex"}, {}, "cortex"),
             ({"snow.user.name": "cortex"}, {"montecarlo.user_name": "genie"}, "cortex"),
             ({"snow.user.name": ""}, {"montecarlo.user_name": "genie"}, "genie"),
+            ({}, {"montecarlo.user_name": "genie", "user.id": "sdk"}, "genie"),
             ({}, {"user.id": "sdk"}, "sdk"),
             ({}, {}, ""),
         ]
