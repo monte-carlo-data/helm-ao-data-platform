@@ -988,6 +988,32 @@ class FeedbackStorageTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(rows[spans[name]["SpanId"]], expected)
 
+    def test_user_identity_is_resolved_in_both_span_reads(self):
+        cases = [
+            (
+                {"user_name": "normalized", "snow.user.name": "cortex"},
+                {"montecarlo.user_name": "genie"},
+                "normalized",
+            ),
+            ({"user_name": "", "snow.user.name": "cortex"}, {}, "cortex"),
+            ({"snow.user.name": "cortex"}, {"montecarlo.user_name": "genie"}, "cortex"),
+            ({"snow.user.name": ""}, {"montecarlo.user_name": "genie"}, "genie"),
+            ({}, {"montecarlo.user_name": "genie", "user.id": "sdk"}, "genie"),
+            ({}, {"user.id": "sdk"}, "sdk"),
+            ({}, {}, ""),
+        ]
+        rows = [
+            self.span(attrs, ResourceAttributes=resource, SpanId=f"{i:016x}")
+            for i, (resource, attrs, _) in enumerate(cases)
+        ]
+        self.insert(rows)
+        for table in ("spans_normalized", "spans"):
+            result = self.execute(
+                f"SELECT span_id, user_name FROM otel_traces.{table} "
+                f"WHERE service_name = '{self.service}' ORDER BY span_id"
+            )
+            self.assertEqual([row["user_name"] for row in result], [case[2] for case in cases])
+
     def test_upgrade_is_repeatable_and_preserves_existing_writer(self):
         migrated = self.execute(
             "SELECT source, cleared, positive, target_id, target_kind, toUnixTimestamp64Nano(feedback_span_time) AS feedback_time FROM otel_traces.agent_feedback WHERE service_name = 'upgrade-seed'"
