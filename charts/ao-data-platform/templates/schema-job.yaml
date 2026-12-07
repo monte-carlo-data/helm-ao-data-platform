@@ -37,9 +37,6 @@ spec:
             - -c
             - |
               set -e
-              # Single point of truth for the client invocation (host/auth/TLS),
-              # used by the readiness probe, the migration loop, and the TTL step.
-              #
               # distributed_ddl_task_timeout: every statement in sql/*.sql (and the TTL
               # ALTERs below) is ON CLUSTER, so the client waits for every replica in the
               # cluster to execute it. A replica that is still provisioning or running its
@@ -48,8 +45,14 @@ spec:
               # eventually regardless. 600s + the Job's backoffLimit retries (all DDL here
               # is idempotent) make the Job robust to that window while still surfacing a
               # replica that never comes up.
+              ch_at() {
+                host=$1
+                shift
+                # Every replica serves the certificate for clickhouse-otel.
+                clickhouse-client --host "$host" --user schema_owner --password "${CLICKHOUSE_PASSWORD}"{{ if .Values.tls.enabled }} --secure --port 9440 --config-file /sql/client.xml --tls-sni-override clickhouse-otel{{ end }} --distributed_ddl_task_timeout 600 "$@"
+              }
               ch() {
-                clickhouse-client --host clickhouse-otel --user schema_owner --password "${CLICKHOUSE_PASSWORD}"{{ if .Values.tls.enabled }} --secure --port 9440{{ end }} --distributed_ddl_task_timeout 600 "$@"
+                ch_at clickhouse-otel "$@"
               }
               # MODIFY TTL with materialize_ttl_after_modify=0: update table metadata
               # only — TTL is enforced by normal background merges, avoiding a heavy
@@ -86,6 +89,22 @@ spec:
                 fi
                 sleep 2
               done
+              # CREATE OR REPLACE VIEW can replace a data table too. Read each
+              # replica directly so schema_owner needs no remote-query privilege.
+              replicas=$(ch --query "SELECT DISTINCT host_name FROM system.clusters WHERE cluster = getMacro('cluster')")
+              checked=0
+              for replica in $replicas; do
+                conflict=$(ch_at "$replica" --query "SELECT engine FROM system.tables WHERE database = 'otel_traces' AND name = 'spans' AND engine != 'View'")
+                if [ -n "$conflict" ]; then
+                  echo "Cannot apply schema: otel_traces.spans on $replica uses $conflict; expected a plain View." >&2
+                  exit 1
+                fi
+                checked=$((checked + 1))
+              done
+              if [ "$checked" -ne {{ int .Values.clickhouse.replicasCount }} ]; then
+                echo "Cannot apply schema: found $checked ClickHouse replicas; expected {{ int .Values.clickhouse.replicasCount }}." >&2
+                exit 1
+              fi
               echo "Running schema migrations..."
               for f in /sql/*.sql; do
                 echo "  Running $f..."
