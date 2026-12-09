@@ -22,6 +22,8 @@ The ClickHouse instance ships with production hardening: a capped memory ceiling
 
 > **Chart-version bumps no longer recreate ClickHouse:** the ClickHouse operator propagates only a fixed allowlist of stable labels onto the resources it generates. A chart-version bump changes the volatile `helm.sh/chart` label, but that label is no longer stamped onto the StatefulSet's immutable `volumeClaimTemplates`, so the bump no longer forces a delete/recreate of the ClickHouse StatefulSet.
 
+> **Upgrading to 6.3.0:** adds a nullable `max_wait_seconds` column to `llm_batches`: how long a batch's reader waits for its results. An llm-worker that reads it works the most urgent batch first, and closes out a batch whose reader has stopped waiting once a grace period has passed (`DEADLINE_GRACE_SECONDS` on the worker). Batches written without a wait, including those from before the upgrade, get the worker's 850-second default. That worker serves every database its ClickHouse user can see that holds `llm_batches`. The chart grants the `llm_worker` user only `otel_traces` tables, so it serves `otel_traces` alone. It ignores `CH_DATABASE`, which the chart keeps setting for older workers, and logs `ch_database_ignored` once at startup. A batch still pending when that worker starts, or resumes after a pause, is closed out as failed without a model call once it is more than the grace period past its deadline: about 16 minutes after it was written, for a batch with the default wait. The worker checks for the column every 10 minutes, so one that starts before the schema job adds it uses the default until then. The upgrade does not restart ClickHouse or Keeper pods. A rollback keeps the column.
+
 > **Upgrading to 6.2.0:** new ClickHouse backups group their S3 tracking files into tar archives. Existing backups remain readable and are not rewritten. With backups enabled, `S3_COMPRESSION_FORMAT=tar` rolls the ClickHouse pods; installations with backups disabled are unaffected by this setting.
 >
 > 1. Apply `clickhouse.backup.schedule.suspend: true` in a separate deployment that keeps the chart version and other settings unchanged. With Helm, record this paused revision from `helm history <release>` for rollback.
@@ -765,7 +767,7 @@ to the normalized target tables. The stock `default` superuser is removed.
 |------|-------|--------|---------|-------------|
 | `schema_owner` | `otel_traces.*`, cluster and host names in `system.clusters` | full DDL on `otel_traces.*`, `ALTER` on 7 system-log tables², `SYSTEM FLUSH LOGS`, `CLUSTER` on `*.*`³ | schema-migration Job; the MV `DEFINER` | always |
 | `otel` | full read (`restrictGrants=false`, default); `—` when `restrictGrants=true` | `INSERT` on `otel_traces.otel_traces` when `clickhouse.otel.restrictGrants=true` (otherwise unrestricted) | OTel collector | always |
-| `llm_worker` | `llm_batches`/`llm_inputs`/`llm_results`/`llm_worker_info` | `INSERT` on `llm_batches`/`llm_results`/`llm_worker_info` | llm-worker Deployment | always |
+| `llm_worker`⁵ | `llm_batches`/`llm_inputs`/`llm_results`/`llm_worker_info` | `INSERT` on `llm_batches`/`llm_results`/`llm_worker_info` | llm-worker Deployment | always |
 | `monte_carlo` | reader bundle¹, `READ ON REMOTE`⁴, `SYSTEM SYNC REPLICA` on `conversations_normalized` | `INSERT` on `llm_inputs`/`llm_batches`/`conversation_eval_scores`/`span_eval_scores`/`trajectory_trigger_ledger`/`conversation_cluster_assignments`/`conversations_normalized`/`conversation_rollup_watermarks`/`agent_feedback`/`agent_turn_links` | Monte Carlo (data-source monitoring + agent observability, incl. the conversation rollup writer) | always |
 | `probe` | `system.replicas` + table visibility (`SHOW TABLES` on `otel_traces.*`; no data reads) | — (`readonly=2` profile) | the `/ready` readiness handler (see [Writer-safe readiness](#writer-safe-readiness-ready)) | always (passwordless; no ExternalSecret) |
 | `readonly_user` | reader bundle¹ | — (`readonly=2`, so JDBC `SET` works) | humans / MCP / JDBC clients | `clickhouse.readonlyUser.enabled=true` |
@@ -794,6 +796,11 @@ object clause — the `ON *.*` form is a syntax error on this ClickHouse line �
 construction and the broadest grant in the release; the per-caller network ACL in `values.yaml` is
 what scopes who can wield it. `SYSTEM SYNC REPLICA` backs the exact-guarantee read in the
 watermark note above.
+
+⁵ **`llm_worker` grants pick the worker's databases** — an llm-worker from 6.3.0 on serves
+every database where this user can see `llm_batches`, and ignores `CH_DATABASE`. The chart grants
+it only `otel_traces` tables, so it serves `otel_traces` alone; a grant on another database that
+holds `llm_batches` would add that database to the worker.
 
 Each password-backed database user has an ExternalSecret sourcing its password from your secret store
 (see the per-user `*.externalSecret` values below). Backup and probe users have separate
@@ -1079,7 +1086,7 @@ helm upgrade ao-data-platform oci://registry-1.docker.io/montecarlodata/ao-data-
 | `keeper.metrics.networkPolicyFrom` | `[]` | NetworkPolicy peers (e.g. `namespaceSelector` + `podSelector`) admitted to Keeper's metrics port only, never the client port. Required when metrics and the NetworkPolicy are both on; the render fails otherwise. |
 | `keeper.podAnnotations` | `{}` | Extra annotations on the Keeper pods, e.g. scraper opt-in annotations. Changing them rolls the pods. |
 | `keeper.fourLetterWordAllowList` | `ruok,mntr,srvr,stat,conf` | Keeper four-letter-word commands served on the (unauthenticated) client port, trimmed from Keeper's broader built-in default. Must include `ruok` (liveness probe). Set `""` to fall back to Keeper's built-in default list. |
-| `llmWorker.replicaCount` | `1` | Number of `llm-worker` pods — `0` or `1` only (the template rejects `>1`; the worker has no job-claim semantics, so concurrent copies would double-process batches). Set to `0` to pause the worker declaratively (survives `helm upgrade`, unlike a manual `kubectl scale`). |
+| `llmWorker.replicaCount` | `1` | Number of `llm-worker` pods — `0` or `1` only (the template rejects `>1`; the worker has no job-claim semantics, so concurrent copies would double-process batches). Set to `0` to pause the worker declaratively (survives `helm upgrade`, unlike a manual `kubectl scale`). A worker that reads `max_wait_seconds` closes out, as failed, batches that waited past their deadline and grace period during the pause (see the 6.3.0 upgrade note). |
 | `llmWorker.image.repository` | `""` | Image repository for the `llm-worker` (required — e.g. `montecarlodata/ao-llm-worker`) |
 | `llmWorker.image.tag` | `""` | Image tag for the `llm-worker` |
 | `llmWorker.provider` | `bedrock` | LLM backend: `bedrock` (Claude on AWS Bedrock), `foundry` (Claude on Microsoft Foundry / Azure), or `vertex` (Claude on GCP Vertex AI). Selects `LLM_PROVIDER` and which provider-specific env the deployment renders. |
