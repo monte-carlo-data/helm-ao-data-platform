@@ -5,6 +5,18 @@ metadata:
   labels:
     {{- include "ao-data-platform.labels" . | nindent 4 }}
 data:
+  {{- if .Values.tls.enabled }}
+  client.xml: |
+    <config>
+      <openSSL>
+        <client>
+          <caConfig>/tls/clickhouse-ca/ca.crt</caConfig>
+          <verificationMode>strict</verificationMode>
+          <extendedVerification>true</extendedVerification>
+        </client>
+      </openSSL>
+    </config>
+  {{- end }}
   {{- range $path, $_ := .Files.Glob "sql/*.sql" }}
   {{ base $path }}: |
 {{ $.Files.Get $path | indent 4 }}

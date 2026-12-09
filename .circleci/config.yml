@@ -896,29 +896,37 @@ jobs:
               echo "Explicit replication path in schema SQL (lines above) — engines must stay path-less (default_replica_path owns the layout)."
               fail=1
             fi
-            # One live MODIFY QUERY writer per view. schema-job.yaml re-runs
+            # One live query replacement per view. schema-job.yaml re-runs
             # every /sql/*.sql on install AND upgrade with no ledger, so a
             # superseded (non-comment) ALTER ... MODIFY QUERY re-installs its
             # older SELECT until the newer file re-applies — and the MVs are
             # insert-triggered and forward-only, so spans ingested in that
-            # window keep the older rendering permanently. When a new file
+            # window keep the older rendering permanently. A superseded
+            # CREATE OR REPLACE VIEW also restores the old columns temporarily,
+            # so readers of newer columns can fail during the upgrade. When a new file
             # supersedes a view's SELECT, the predecessor's statement must be
             # emptied, keeping the file comment-only (as 0019-0021 and 0026 are).
             # MODIFY SQL SECURITY (0014) is deliberately not counted — it does
             # not rewrite the SELECT.
-            writers=$(awk 'FNR == 1 { tbl = "" } /^[[:space:]]*--/ { next } /ALTER TABLE/ { tbl = $3 } /MODIFY QUERY/ { print FILENAME ": " tbl }' charts/ao-data-platform/sql/*.sql)
+            writers=$(awk '
+              FNR == 1 { tbl = "" }
+              /^[[:space:]]*--/ { next }
+              /ALTER TABLE/ { tbl = $3 }
+              /MODIFY QUERY/ { print FILENAME ": " tbl }
+              toupper($1 " " $2 " " $3 " " $4) == "CREATE OR REPLACE VIEW" { print FILENAME ": " $5 }
+            ' charts/ao-data-platform/sql/*.sql)
             if [ -z "$writers" ]; then
-              echo "Sanity check failed: no live MODIFY QUERY found in charts/ao-data-platform/sql/ — either the awk pattern has drifted or the trailing spans_normalized_mv ALTER was emptied without a successor."
+              echo "Sanity check failed: no live view query replacement found in charts/ao-data-platform/sql/ — either the awk pattern has drifted or the current statements were emptied without successors."
               exit 1
             fi
             dups=$(echo "$writers" | awk -F': ' '{ print $2 }' | sort | uniq -d)
             if [ -n "$dups" ]; then
-              echo "More than one live MODIFY QUERY writer per view:"
+              echo "More than one live query replacement (MODIFY QUERY or CREATE OR REPLACE VIEW) per view:"
               echo "$writers"
               echo "Exactly one file may carry a view's current SELECT — empty the superseded predecessor's statement (keep the file comment-only, as 0019-0021 are)."
               fail=1
             fi
-            [ "$fail" -eq 0 ] && echo "Schema SQL is clustered-only: ON CLUSTER DDL, path-less Replicated engines, one live MODIFY QUERY writer per view."
+            [ "$fail" -eq 0 ] && echo "Schema SQL is clustered-only: ON CLUSTER DDL, path-less Replicated engines, one live query replacement per view."
             exit $fail
       - run:
           name: llm-worker foundry provider renders Foundry env, no AWS env
