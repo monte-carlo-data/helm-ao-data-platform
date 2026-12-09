@@ -1,9 +1,9 @@
 apiVersion: v2
 name: ao-data-platform
 description: Monte Carlo data platform — ClickHouse, OTel collector, and schema management
-# 6.2.0 bundles backup tracking files and makes the S3 deletion wait configurable.
-# See README "Upgrading to 6.2.0" for the backup restart and rollback notes.
-version: 6.2.0
+# 6.3.0 adds max_wait_seconds to llm_batches and resolves end-user identity in the
+# span schema. See README "Upgrading to 6.3.0".
+version: 6.3.0
 type: application
 # minDomains on the ClickHouse/Keeper zone topologySpreadConstraints is GA in
 # Kubernetes 1.30. Declare the floor so a render/install against an older API
