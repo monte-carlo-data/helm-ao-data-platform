@@ -217,6 +217,9 @@ class FeedbackStorageTests(unittest.TestCase):
         cls.execute(
             "INSERT INTO otel_traces.llm_batches (batch_id, status) VALUES ('00000000-0000-0000-0000-000000000041', 'pending')"
         )
+        cls.execute(
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at) VALUES ('00000000-0000-0000-0000-000000000044', 'upgrade-seed', 'existing-conversation', 1, 'existing', 'existing', 1, '00000000-0000-0000-0000-000000000044', now64(9))"
+        )
         cls.apply([path for path in paths if int(path.name[:4]) > 29])
 
     def setUp(self):
@@ -1045,6 +1048,47 @@ class FeedbackStorageTests(unittest.TestCase):
                 f"WHERE service_name = '{self.service}' ORDER BY span_id"
             )
             self.assertEqual([row["user_name"] for row in result], [case[2] for case in cases])
+
+    def test_label_reason_columns_default_for_existing_and_older_writers(self):
+        # A writer that predates the columns leaves them out, and rule labels leave the
+        # rule columns NULL, so they must not default to a value a reader takes as real.
+        self.assertEqual(
+            self.execute(
+                f"SELECT name, type FROM system.columns WHERE database = '{self.database}' AND table = 'conversation_cluster_assignments' AND name IN ('reasoning', 'model_id', 'rule_value', 'rule_threshold') ORDER BY name"
+            ),
+            [
+                {"name": "model_id", "type": "LowCardinality(String)"},
+                {"name": "reasoning", "type": "String"},
+                {"name": "rule_threshold", "type": "Nullable(Float64)"},
+                {"name": "rule_value", "type": "Nullable(Float64)"},
+            ],
+        )
+        older, newer = str(uuid.uuid4()), str(uuid.uuid4())
+        self.execute(
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at) "
+            f"VALUES ('{older}', 'older-writer', 'conversation', 1, 'k', 'k', 1, '{older}', now64(9));"
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at, reasoning, model_id, rule_value, rule_threshold) "
+            f"VALUES ('{newer}', 'newer-writer', 'conversation', 1, 'k', 'k', 1, '{newer}', now64(9), 'why', 'model', 12.5, 10)"
+        )
+        rows = {
+            row["space_uuid"]: (
+                row["reasoning"],
+                row["model_id"],
+                row["rule_value"],
+                row["rule_threshold"],
+            )
+            for row in self.execute(
+                f"SELECT toString(space_uuid) AS space_uuid, reasoning, model_id, rule_value, rule_threshold FROM otel_traces.conversation_cluster_assignments WHERE space_uuid IN ('00000000-0000-0000-0000-000000000044', '{older}', '{newer}')"
+            )
+        }
+        self.assertEqual(
+            rows,
+            {
+                "00000000-0000-0000-0000-000000000044": ("", "", None, None),
+                older: ("", "", None, None),
+                newer: ("why", "model", 12.5, 10.0),
+            },
+        )
 
     def test_upgrade_is_repeatable_and_preserves_existing_writer(self):
         migrated = self.execute(
