@@ -1,9 +1,9 @@
 apiVersion: v2
 name: ao-data-platform
 description: Monte Carlo data platform — ClickHouse, OTel collector, and schema management
-# 6.3.0 adds max_wait_seconds to llm_batches and resolves end-user identity in the
-# span schema. See README "Upgrading to 6.3.0".
-version: 6.3.0
+# 6.4.0 records why each conversation cluster label was assigned. See README
+# "Upgrading to 6.4.0".
+version: 6.4.0
 type: application
 # minDomains on the ClickHouse/Keeper zone topologySpreadConstraints is GA in
 # Kubernetes 1.30. Declare the floor so a render/install against an older API
