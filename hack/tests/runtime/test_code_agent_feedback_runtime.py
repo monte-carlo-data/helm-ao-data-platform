@@ -97,10 +97,6 @@ class FeedbackDefinitionTests(unittest.TestCase):
     def test_fresh_and_upgrade_view_queries_match(self):
         for create_name, upgrade_name in (
             (
-                "0032_code_agent_feedback_mv.sql",
-                "0036_code_agent_feedback_collector_categories.sql",
-            ),
-            (
                 "0033_code_agent_run_links_mv.sql",
                 "0037_code_agent_run_links_native_filters.sql",
             ),
@@ -116,6 +112,17 @@ class FeedbackDefinitionTests(unittest.TestCase):
                     .strip()
                 )
                 self.assertEqual(create, upgrade)
+
+    def test_one_file_sets_the_feedback_view_query(self):
+        # Fresh installs and upgrades both end on the query this file sets.
+        current = (SQL_DIR / "0046_feedback_agent_marker.sql").read_text()
+        self.assertEqual(
+            current.count("ALTER TABLE otel_traces.code_agent_feedback_mv ON CLUSTER"), 1
+        )
+        self.assertNotIn(
+            "MODIFY QUERY",
+            (SQL_DIR / "0036_code_agent_feedback_collector_categories.sql").read_text(),
+        )
 
 
 @unittest.skipUnless(os.getenv("RUN_FEEDBACK_RUNTIME") == "1", "opt-in ClickHouse test")
@@ -1120,6 +1127,25 @@ class FeedbackStorageTests(unittest.TestCase):
         self.assertEqual(len(self.select("agent_feedback")), 2)
         self.assertEqual(self.select("spans_normalized"), [])
 
+    def test_feedback_keeps_the_agent_marker(self):
+        marker = "MCON++account++warehouse++aiagent++exported-agent"
+        self.insert(
+            [
+                self.feedback(
+                    **{
+                        "montecarlo.feedback.trace_id": self.target,
+                        "gen_ai.evaluation.score.label": "negative",
+                        "montecarlo.agent_mcon": marker,
+                    }
+                ),
+                self.feedback(**{"montecarlo.feedback.trace_id": self.target}),
+            ]
+        )
+        self.assertEqual(
+            self.select("agent_feedback", "agent_mcon", "ORDER BY agent_mcon"),
+            [{"agent_mcon": ""}, {"agent_mcon": marker}],
+        )
+
     def test_existing_feedback_view_gets_collector_fix_on_upgrade(self):
         # Simulate an already-installed view. CREATE IF NOT EXISTS alone cannot fix it.
         initial = (SQL_DIR / "0032_code_agent_feedback_mv.sql").read_text()
@@ -1145,7 +1171,7 @@ class FeedbackStorageTests(unittest.TestCase):
             self.assertEqual(
                 self.select("agent_feedback", "categories"), [{"categories": []}]
             )
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
             after = self.feedback(
                 **{
                     "montecarlo.feedback.trace_id": self.target,
@@ -1162,7 +1188,7 @@ class FeedbackStorageTests(unittest.TestCase):
                 [{"categories": ["incorrect"]}],
             )
         finally:
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
 
     def test_upgrade_stops_linking_inferred_run_ids(self):
         # Replace the previous query, which serialized inferred dates as strings.
@@ -1319,7 +1345,7 @@ GROUP BY service_name, run_id, trace_id;
 
     def test_upgrade_stops_extracting_inferred_feedback_run_ids(self):
         current = (
-            SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"
+            SQL_DIR / "0046_feedback_agent_marker.sql"
         ).read_text()
         previous = current.replace(
             "ifNull(dynamicElement(SpanAttributes.montecarlo.feedback.run_id, 'String'), '') AS rated_run_id",
@@ -1333,7 +1359,7 @@ GROUP BY service_name, run_id, trace_id;
                 self.select("agent_feedback", "target_id"),
                 [{"target_id": "2026-01-05"}],
             )
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
             after = self.feedback(**{"montecarlo.feedback.run_id": "2026-1-5"})
             self.insert([after], legacy_inference=True)
             self.assertEqual(
@@ -1355,7 +1381,7 @@ GROUP BY service_name, run_id, trace_id;
                 [{"target_id": "2026-1-5"}],
             )
         finally:
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
 
     def test_feedback_table_backlog_rejects_insert_and_recovers(self):
         self.execute("SYSTEM STOP MERGES otel_traces.agent_feedback")
