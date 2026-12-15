@@ -231,6 +231,8 @@ verify_clickhouse_user_model() {
   expect_privilege "monte_carlo writes the trajectory trigger ledger" monte_carlo "$MC_PW" "INSERT ON otel_traces.trajectory_trigger_ledger"
   expect_privilege "monte_carlo writes agent feedback" monte_carlo "$MC_PW" "INSERT ON otel_traces.agent_feedback"
   expect_privilege "monte_carlo writes agent turn links" monte_carlo "$MC_PW" "INSERT ON otel_traces.agent_turn_links"
+  expect_privilege "monte_carlo writes agent query attribution" monte_carlo "$MC_PW" "INSERT ON otel_traces.agent_query_attribution"
+  expect_privilege "monte_carlo writes the attribution watermark" monte_carlo "$MC_PW" "INSERT ON otel_traces.agent_query_attribution_watermark"
   expect_match "feedback carries its source" monte_carlo "$MC_PW" "DESCRIBE TABLE otel_traces.agent_feedback" $'source\tLowCardinality(String)'
   expect_match "feedback preserves its span timestamp" monte_carlo "$MC_PW" "DESCRIBE TABLE otel_traces.agent_feedback" $'feedback_span_time\tDateTime64(9)'
   expect_ok "monte_carlo reads code run links" monte_carlo "$MC_PW" "SELECT run_id, trace_id FROM otel_traces.code_agent_run_links LIMIT 0"

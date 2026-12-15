@@ -1408,6 +1408,65 @@ GROUP BY service_name, run_id, trace_id;
                 self.assertIn("Replicated", definition)
                 self.assertIn(f"toIntervalDay({days})", definition)
 
+    def test_query_attribution_retention_and_newest_row_per_key(self):
+        statements = dict(
+            re.findall(
+                r'modify_ttl otel_traces\.(\w+) "([^"]+)"',
+                (CHART / "templates/schema-job.yaml").read_text(),
+            )
+        )
+        # The watermark is current-state metadata, so it must never expire.
+        self.assertNotIn("agent_query_attribution_watermark", statements)
+        expression = statements["agent_query_attribution"].replace(
+            "{{ .Values.clickhouse.ttlDays }}", "45"
+        )
+        self.execute(
+            f"ALTER TABLE otel_traces.agent_query_attribution ON CLUSTER 'feedback_test' MODIFY TTL {expression} SETTINGS materialize_ttl_after_modify = 0"
+        )
+        self.assertIn(
+            "toIntervalDay(45)",
+            self.execute("SHOW CREATE TABLE otel_traces.agent_query_attribution")[0][
+                "statement"
+            ],
+        )
+        self.assertNotIn(
+            "TTL",
+            self.execute(
+                "SHOW CREATE TABLE otel_traces.agent_query_attribution_watermark"
+            )[0]["statement"],
+        )
+
+        warehouse, agent = str(uuid.uuid4()), str(uuid.uuid4())
+        self.execute(
+            "INSERT INTO otel_traces.agent_query_attribution (account_uuid, warehouse_uuid, query_id, root_query_id, start_time, end_time, attributed_compute, compute_unit, updated_time) "
+            f"VALUES ('{warehouse}', '{warehouse}', 'q', 'q', now64(6), now64(6), 2.5, 'snowflake_credits', '2026-01-02 00:00:00');"
+            "INSERT INTO otel_traces.agent_query_attribution (account_uuid, warehouse_uuid, query_id, root_query_id, start_time, end_time, attributed_compute, compute_unit, updated_time) "
+            f"VALUES ('{warehouse}', '{warehouse}', 'q', 'q', now64(6), now64(6), 1.0, 'snowflake_credits', '2026-01-01 00:00:00');"
+            "INSERT INTO otel_traces.agent_query_attribution_watermark (account_uuid, warehouse_uuid, agent_uuid, collected_through) "
+            f"VALUES ('{warehouse}', '{warehouse}', '{agent}', '2026-01-02 00:00:00');"
+            "INSERT INTO otel_traces.agent_query_attribution_watermark (account_uuid, warehouse_uuid, agent_uuid, collected_through) "
+            f"VALUES ('{warehouse}', '{warehouse}', '{agent}', '2026-01-01 00:00:00')"
+        )
+        self.execute(
+            "OPTIMIZE TABLE otel_traces.agent_query_attribution FINAL;"
+            "OPTIMIZE TABLE otel_traces.agent_query_attribution_watermark FINAL"
+        )
+        # A late write with an older version must not replace the newer row at merge.
+        self.assertEqual(
+            self.execute(
+                "SELECT attributed_compute FROM otel_traces.agent_query_attribution "
+                f"WHERE warehouse_uuid = '{warehouse}'"
+            ),
+            [{"attributed_compute": 2.5}],
+        )
+        self.assertEqual(
+            self.execute(
+                "SELECT toString(collected_through) AS collected_through FROM otel_traces.agent_query_attribution_watermark "
+                f"WHERE warehouse_uuid = '{warehouse}'"
+            ),
+            [{"collected_through": "2026-01-02 00:00:00.000000"}],
+        )
+
     def test_trace_lookup_uses_projection_and_reads_a_bounded_granule(self):
         self.execute(
             "INSERT INTO otel_traces.code_agent_run_links "
