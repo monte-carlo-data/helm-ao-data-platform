@@ -119,10 +119,11 @@ class FeedbackDefinitionTests(unittest.TestCase):
         self.assertEqual(
             current.count("ALTER TABLE otel_traces.code_agent_feedback_mv ON CLUSTER"), 1
         )
-        self.assertNotIn(
-            "MODIFY QUERY",
-            (SQL_DIR / "0036_code_agent_feedback_collector_categories.sql").read_text(),
-        )
+        retired = (SQL_DIR / "0036_code_agent_feedback_collector_categories.sql").read_text()
+        statements = [
+            line for line in retired.splitlines() if not line.lstrip().startswith("--")
+        ]
+        self.assertEqual([line for line in statements if line.strip()], [])
 
 
 @unittest.skipUnless(os.getenv("RUN_FEEDBACK_RUNTIME") == "1", "opt-in ClickHouse test")

@@ -1,8 +1,8 @@
 apiVersion: v2
 name: ao-data-platform
 description: Monte Carlo data platform — ClickHouse, OTel collector, and schema management
-# 6.5.0 keeps the agent marker on feedback rows. See README
-# "Upgrading to 6.5.0".
+# 6.5.0 adds an agent-marker column to spans_normalized and keeps the marker on
+# feedback rows. See README "Upgrading to 6.5.0".
 version: 6.5.0
 type: application
 # minDomains on the ClickHouse/Keeper zone topologySpreadConstraints is GA in

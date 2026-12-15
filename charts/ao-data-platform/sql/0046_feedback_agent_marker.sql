@@ -1,7 +1,7 @@
 -- An exported platform agent's spans carry montecarlo.agent_mcon. Feedback rows copy
--- it into agent_mcon, so a read limited to one exported agent can filter them. Rows from
--- spans without it, and rows written before this file, hold an empty agent_mcon until
--- the TTL removes them. Replaces the installed view query on every apply.
+-- it into agent_mcon, so a read limited to one exported agent can filter them. Spans
+-- without it give an empty agent_mcon; rows written before this file keep theirs empty
+-- until the TTL removes them. Replaces the installed view query on every apply.
 ALTER TABLE otel_traces.code_agent_feedback_mv ON CLUSTER '{cluster}'
 MODIFY QUERY
 WITH
@@ -18,6 +18,7 @@ WITH
     if(has_trace_target, rated_trace_id, TraceId) AS target_trace_id,
     (has_trace_target OR (NOT has_run_target AND ParentSpanId != '')) AS rates_trace,
     coalesce(nullIf(JSONExtractString(attrs, 'montecarlo', 'agent_name'), ''), ServiceName) AS agent_name,
+    -- The collector stringifies array attributes; accept its JSON-array string and native arrays.
     multiIf(
         JSONType(attrs, 'montecarlo', 'feedback', 'categories') = 'Array',
             JSONExtractArrayRaw(attrs, 'montecarlo', 'feedback', 'categories'),

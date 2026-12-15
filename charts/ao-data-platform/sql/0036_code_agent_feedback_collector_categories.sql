@@ -1,3 +1,3 @@
--- The collector stringifies array attributes. Accept both its JSON-array string
--- and native arrays without raising for malformed input.
--- 0046_feedback_agent_marker.sql sets this view's query.
+-- Superseded by 0046_feedback_agent_marker.sql, and deliberately inert. Each install
+-- and upgrade re-runs every file, so a MODIFY QUERY here would restore the older view
+-- query until 0046 runs (see 0021). The file holds the numbering.
