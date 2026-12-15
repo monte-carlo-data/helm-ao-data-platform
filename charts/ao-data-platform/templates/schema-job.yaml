@@ -124,7 +124,7 @@ spec:
               # and keep their own fixed TTL (sql/0008–0010). llm_worker_info,
               # conversation_rollup_watermarks and agent_query_attribution_watermark
               # are current-state control metadata and carry no TTL at all
-              # (sql/0017, sql/0023, sql/0045).
+              # (sql/0017, sql/0023, sql/0047).
               echo "Applying {{ .Values.clickhouse.ttlDays }}-day TTL to telemetry tables..."
               modify_ttl otel_traces.otel_traces "toDate(Timestamp) + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
               modify_ttl otel_traces.otel_traces_trace_id_ts "toDate(Start) + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
