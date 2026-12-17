@@ -6,7 +6,7 @@ The first successful run of each UTC day creates a full backup; later runs use
 that day's latest full backup as their base. This avoids a chain of incrementals
 when moving between copies. All copies must share the same native S3 backup disk.
 
-API contract: https://github.com/Altinity/clickhouse-backup/blob/v2.8.2/pkg/server/server.go
+API contract: https://github.com/Altinity/clickhouse-backup/blob/v2.8.4/pkg/server/server.go
 Responses are newline-separated JSON objects, including asynchronous operation IDs.
 No operation is resubmitted after an uncertain response. Optional local cleanup
 runs only after a verified upload and requires matching completed S3 backups.

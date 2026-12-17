@@ -1,8 +1,8 @@
 # Scheduled ClickHouse backups
 
-This uses ClickHouse `26.4.3` and the standard Altinity clickhouse-backup `2.8.2`
-image. The chart pins the published multi-platform digest; it does not build or
-patch the backup software. Source: https://github.com/Altinity/clickhouse-backup/tree/v2.8.2
+The chart uses ClickHouse `26.4.3` and pins the official Altinity clickhouse-backup
+`2.8.4` image by its published multi-platform digest.
+https://github.com/Altinity/clickhouse-backup/tree/v2.8.4
 
 A chart-supplied startup script waits for nonempty database and API passwords,
 checks the API revision, and validates a private copy of the configuration with
@@ -71,24 +71,21 @@ The exact behavior depends on the volume driver.
 
 From chart 6.2.0, new backups use `s3.compression_format: tar` to group the small
 tracking files that point to the native S3 data. The data stays in its existing
-location. This reduces the number of tracking files that must be read during
-deletion; it does not add data-file batching to the pinned stock image.
-That image still deletes each data object separately. This release prepares the
-new tracking-file format and makes the deletion wait configurable; it does not
-establish that a large backup can be deleted within the allowed wait. Use the
-[first-deletion procedure](backup-cleanup.md#measure-the-first-deletion) when no
-completed-delete measurement exists yet. Existing directory backups keep their
-original read cost until cleanup actually removes them; age alone removes nothing.
+location. Grouping files cuts the number of reads during deletion. Chart 6.7.0
+also changes the default backup image to Altinity 2.8.4, which deletes S3 files
+in batches. Older directory backups still require more reads. Use the
+[first-deletion procedure](backup-cleanup.md#measure-the-first-deletion)
+to size the wait for both formats.
 
 The scheduler, both cleanup options, and the copy-switch checker accept healthy
 `directory, embedded` and `tar, embedded` entries. Existing directory backups
 remain valid full-backup bases for new incrementals and are not rewritten.
 Broken entries and other formats still fail the existing checks.
 
-The backup container also sets `S3_COMPRESSION_FORMAT=tar`. This both rolls the
-ClickHouse pods on upgrade and selects the new format even if the generated
-configuration Secret has not refreshed yet. The environment value overrides the
-file value, so change both settings together. To upgrade:
+The backup container sets `S3_COMPRESSION_FORMAT=tar` so it uses the new
+format even before the generated configuration Secret refreshes. Changing
+the image or adding this setting restarts ClickHouse pods. For either upgrade,
+follow these steps.
 
 1. Apply `clickhouse.backup.schedule.suspend: true` in a **separate deployment
    that keeps the current chart version and other settings unchanged**. With Helm,
@@ -319,15 +316,18 @@ schedule after the roll and verify a backup. Suspending first also avoids failed
 Jobs during this planned change; suspension does not stop work already running.
 
 Use only dummy passwords for denied-access tests and never put credentials in
-`?user=&pass=` URLs. The stock backup API can log submitted passwords when
-authentication fails. The scheduler checks revisions before sending passwords,
-and rotation must stay paused until all copies use the new revision. Restrict
-access to backup-container logs as well as the API.
+`?user=&pass=` URLs. The 2.8.1 and 2.8.2 backup APIs can log passwords on
+failed sign-in. Altinity 2.8.4 removes passwords from these log messages.
+The scheduler checks revisions before sending passwords. Keep backups paused
+until all copies use the new revision. Restrict access to backup logs and the API.
+
 Changing the password without changing its revision can pass the revision checks
 but cause a `401` or `403` rejection. The scheduler stops on that rejection rather
-than trying another copy or repeating the password. The first rejected request
-may already have logged it: restrict those logs and rotate the password using
-the paused procedure above. Revision files must contain exactly the configured
+than trying another copy or repeating the password. If you still use 2.8.1 or
+2.8.2, the first rejected request may have logged the password. Restrict log
+access and rotate the password using the paused procedure above.
+
+Revision files must contain exactly the configured
 value, without a trailing newline; use `printf '%s' '1'`, not `echo 1`, when
 preparing a file for `api.existingSecret`.
 
@@ -362,8 +362,13 @@ does not switch copies or resubmit it.
 
 The NetworkPolicy permits port 7171 only from this release's backup Job pods in
 the same namespace. A cluster with working NetworkPolicy enforcement is required;
-other policies selecting these pods can also grant access. The API additionally
-requires its password. Selecting the ClickHouse pods also denies other ingress
+other policies selecting these pods can also grant access. Backup operations
+and status checks require the API password. Altinity 2.8.4 allows `/health`,
+`/metrics` and `/debug/pprof/` without that password, so the chart disables
+metrics and profiling on the backup port for this version. The health endpoint
+returns only a status. ClickHouse and Keeper metrics on port 9363 are unchanged.
+
+Selecting the ClickHouse pods also denies other ingress
 unless a rule allows it: the chart preserves its database, replication, and
 metrics ports. Those rules allow all sources, so with
 `clickhouse.metrics.enabled` the Prometheus endpoint on 9363 is reachable from
@@ -437,7 +442,8 @@ for both backup and cleanup before the next scheduled run.
 complete full-backup/incremental sets for both preview and deletion. The default windows keep daily sets from the latest seven UTC dates and
 one available day per older UTC week through thirty dates. Start with
 `cleanup.dryRun: true`. Explicitly setting it to `false` permits deletion after
-a verified backup. Every copy must run the verified Altinity 2.8.2 image.
+a verified backup. Every copy must run the configured image, either
+Altinity 2.8.4 or the previous verified 2.8.2 release.
 
 The cleaner removes expired local records first while their S3 files still
 exist, then removes the S3 backup. This also works when the separate local

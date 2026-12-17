@@ -134,7 +134,7 @@ class World:
         self.remote = dict(BASE)
         self.local = [dict(BASE) if i < local_copies else {} for i in range(copies)]
         self.actions = [[] for _ in range(copies)]
-        self.versions = [[{"version": "2.8.2"}] for _ in range(copies)]
+        self.versions = [[{"version": "2.8.4"}] for _ in range(copies)]
         self.calls, self.apis = [], [API(self, i) for i in range(copies)]
         self.before_request = self.after_write = None
         self.failure = self.response = None
@@ -417,19 +417,37 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual([x for x in actual if x[1] == "remote"], [(0, "remote", OLD_I), (0, "remote", OLD)])
                 self.assertTrue(all(backup not in entries for backup in (OLD, OLD_I) for entries in world.local))
 
+    def test_explicit_previous_version_requires_every_copy_to_match(self):
+        with mock.patch.dict(retention.os.environ, {"BACKUP_CLEANUP_IMAGE_VERSION": "2.8.2"}):
+            world = World()
+            with self.assertRaisesRegex(retention.BackupError, "2.8.2 on every copy"):
+                world.run()
+            self.assertEqual(world.writes(), [])
+            world.versions = [[{"version": "2.8.2"}] for _ in world.versions]
+            self.assertEqual(world.run()["deleted"], [OLD_I, OLD])
+
+    def test_unsupported_version_stops_even_if_all_copies_match(self):
+        world = World()
+        world.versions = [[{"version": "2.8.1"}] for _ in world.versions]
+        with mock.patch.dict(retention.os.environ, {"BACKUP_CLEANUP_IMAGE_VERSION": "2.8.1"}):
+            with self.assertRaisesRegex(retention.BackupError, "supported clickhouse-backup version"):
+                world.run()
+        self.assertEqual(world.writes(), [])
+
     def test_mixed_wrong_or_unreadable_versions_stop_before_writes(self):
-        for version in ([{"version": "2.8.1"}], [{"version": "2.9.0"}], [], None, [{"version": "private-text"}]):
+        for version in ([{"version": "2.8.1"}], [{"version": "2.8.2"}], [{"version": "2.9.0"}],
+                        [], None, [{"version": "private-text"}]):
             with self.subTest(version=version):
                 world = World()
                 world.versions[1] = version
-                with self.assertRaisesRegex(retention.BackupError, "2.8.2 on every copy"):
+                with self.assertRaisesRegex(retention.BackupError, "2.8.4 on every copy"):
                     world.run()
                 self.assertEqual(world.writes(), [])
 
     def test_version_change_after_one_action_stops_further_deletion(self):
         world = World()
         world.after_write = lambda *args: world.versions.__setitem__(1, [{"version": "2.8.1"}])
-        with self.assertRaisesRegex(retention.BackupError, "2.8.2 on every copy") as caught:
+        with self.assertRaisesRegex(retention.BackupError, "2.8.4 on every copy") as caught:
             world.run()
         self.assertIsInstance(caught.exception, retention.CleanupStopped)
         self.assertEqual(caught.exception.result["deleted"], [])

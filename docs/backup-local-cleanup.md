@@ -6,10 +6,11 @@ downloaded. `clickhouse.backup.localCleanup` can remove older records after a
 successful backup, while keeping the completed backups in S3.
 
 This option is off by default. It supports the stock Altinity
-2.8.1 and 2.8.2 images and requires no new AWS permissions. Changing this option alone
+2.8.1, 2.8.2 and 2.8.4 images and requires no new AWS permissions. Changing this option alone
 changes the backup Job scripts and schedule settings, not the ClickHouse or
-Keeper installation. Review other changes in a chart upgrade separately: chart 5.8.0 changes the
-default backup image to 2.8.2, which rolls ClickHouse pods when backups are enabled.
+Keeper installation. Chart 6.7.0 changes the default image to 2.8.4. If you
+also upgrade the image, [pause the schedule](../README.md#ao-data-platform)
+before the upgrade because the ClickHouse pods restart.
 
 ## Start with a preview
 

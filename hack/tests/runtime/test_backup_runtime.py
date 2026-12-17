@@ -23,10 +23,10 @@ import xml.etree.ElementTree as ET
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_backup_chart import CHART, one, render, render_secret_template
+from test_backup_chart import CHART, one, pod, render, render_secret_template
 
 CH_IMAGE = os.environ.get("CLICKHOUSE_TEST_IMAGE", "clickhouse/clickhouse-server:26.4.3")
-BACKUP_IMAGE = os.environ.get("BACKUP_TEST_IMAGE", "altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5")
+BACKUP_IMAGE = os.environ.get("BACKUP_TEST_IMAGE", "altinity/clickhouse-backup:2.8.4@sha256:c824d641f17eed6ae600500ad0dc735a3bd61aa5606f23a402da4d916d95a054")
 PYTHON_IMAGE = os.environ.get("BACKUP_PYTHON_IMAGE", "python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e")
 S3_IMAGE = os.environ.get("BACKUP_S3_IMAGE", "chainguard/minio@sha256:0f95aa412a12351a95bb43c3b54b66440eb0aa022bb3f3458942678a489e915b")
 WRAPPER = CHART / "files/clickhouse-backup/start-backup.sh"
@@ -299,6 +299,11 @@ class BackupRuntimeHelpers:
                "--env", "BACKUP_PASSWORD_REVISION=" + revision,
                "--mount", f"type=bind,source={root / 'scripts'},target=/scripts,readonly",
                "--entrypoint", "/bin/sh"]
+        spec = pod(one(self.documents, "ClickHouseInstallation"))
+        sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
+        for item in sidecar["env"]:
+            if item["name"] in ("API_ENABLE_METRICS", "API_ENABLE_PPROF"):
+                args += ["--env", item["name"] + "=" + item["value"]]
         if database.s3_credentials:
             # Native S3 deletion follows the disk's environment-credential
             # setting, separately from the catalog credentials in config.yml.
@@ -552,6 +557,9 @@ except urllib.error.HTTPError as error:
         self.assertTrue(source["password"])
         self.update_projection(self.root / "config", source)
         self.assert_started(name, database)
+        for path in ("/metrics", "/debug/pprof/"):
+            self.assertIn(self.request_status(database, path, password=""), (401, 404))
+        self.assertEqual(self.request_status(database, "/health", password=""), 200)
 
     def test_stock_wrapper_waits_for_empty_or_mismatched_api_credentials(self):
         database = self.db()

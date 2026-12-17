@@ -310,7 +310,10 @@ print(json.dumps(files))
             sidecars[database.name] = start_wrapper(database, root)
             return sidecars[database.name]
 
-        with mock.patch.object(self, "config_source", side_effect=directory_source), \
+        # Write the original backups with the previous official image.
+        previous_image = "altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5"
+        with mock.patch.object(runtime, "BACKUP_IMAGE", previous_image), \
+                mock.patch.object(self, "config_source", side_effect=directory_source), \
                 mock.patch.object(self, "start_wrapper", side_effect=remember_wrapper):
             databases = self.prepare_databases(storage, credentials)
         anchor, groups = self.seed_groups(storage, databases, (35, 34, 0), credentials)
@@ -320,8 +323,8 @@ print(json.dumps(files))
         self.assertEqual({row["name"]: row["desc"] for row in rows},
                          {name: "directory, embedded" for name in old_names})
 
-        # Restart only the backup services on the same database copies, using
-        # the new rendered format. Existing objects and local records remain.
+        # Replace just the backup services, keeping the databases, local
+        # records and original S3 files for the new release to read.
         rendered_format = yaml.safe_load(config_source()["config.yml"])["s3"]["compression_format"]
         self.assertEqual(rendered_format, "tar")
         for index, database in enumerate(databases):
@@ -331,7 +334,8 @@ print(json.dumps(files))
             config["s3"]["compression_format"] = rendered_format
             source["config.yml"] = yaml.safe_dump(config)
             runtime.project(directory, source)
-            runtime.docker("restart", "--time", "2", sidecars[database.name])
+            runtime.docker("stop", "--time", "2", sidecars[database.name])
+            self.start_wrapper(database, database.root / "sidecar")
             self.client(storage, """
 import time
 deadline = time.monotonic() + 60

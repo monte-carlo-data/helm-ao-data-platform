@@ -1,3 +1,16 @@
+{{/* Identify the image by its digest so mirrors can use a different name or tag. */}}
+{{- define "ao-data-platform.backupImageVersion" -}}
+{{- $image := .Values.clickhouse.backup.sidecar.image -}}
+{{- $versions := dict
+  "sha256:c824d641f17eed6ae600500ad0dc735a3bd61aa5606f23a402da4d916d95a054" "2.8.4"
+  "sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5" "2.8.2"
+  "sha256:08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4" "2.8.1"
+-}}
+{{- if regexMatch "^[^[:space:]@]+@sha256:[a-f0-9]{64}$" $image -}}
+{{- get $versions (last (splitList "@" $image)) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ao-data-platform.backupValidate" -}}
 {{- $b := .Values.clickhouse.backup -}}
 {{- if not (kindIs "bool" $b.cleanup.enabled) -}}{{- fail "clickhouse.backup.cleanup.enabled must be a boolean." -}}{{- end -}}
@@ -20,10 +33,8 @@
 {{- if not (regexMatch "^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$" $b.aws.path) -}}{{- fail "clickhouse.backup.aws.path must contain safe directory names without leading or trailing slashes." -}}{{- end -}}
 {{- if or (not $b.serviceAccount.name) (eq $b.serviceAccount.name "default") -}}{{- fail "clickhouse.backup.serviceAccount.name must be a dedicated account, not default." -}}{{- end -}}
 {{- if not $b.user.secret -}}{{- fail "clickhouse.backup.user.secret must name the backup credentials Secret." -}}{{- end -}}
-{{/* Preserve the older image for previews/local cleanup; S3 deletion requires the fixed build. */}}
-{{- $fixedImage := regexMatch "^[^[:space:]@]+@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5$" $b.sidecar.image -}}
-{{- $previousImage := regexMatch "^[^[:space:]@]+@sha256:08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4$" $b.sidecar.image -}}
-{{- if not (or $fixedImage $previousImage) -}}{{- fail "clickhouse.backup.sidecar.image must use a verified Altinity 2.8.1 or 2.8.2 digest; another registry or repository is allowed." -}}{{- end -}}
+{{- $imageVersion := include "ao-data-platform.backupImageVersion" . -}}
+{{- if not $imageVersion -}}{{- fail "clickhouse.backup.sidecar.image must use a verified Altinity 2.8.1, 2.8.2 or 2.8.4 digest. Another registry or repository is allowed." -}}{{- end -}}
 {{- if not $b.probe.secret -}}{{- fail "clickhouse.backup.probe.secret is required." -}}{{- end -}}
 {{- if not (regexMatch "^[a-zA-Z0-9._-]+$" (toString $b.api.passwordRevision)) -}}{{- fail "clickhouse.backup.api.passwordRevision must be a nonempty revision using letters, digits, dots, underscores, or hyphens." -}}{{- end -}}
 {{- $externalAPI := not (empty (dig "secretStoreRef" "name" "" ($b.api.externalSecret | default dict))) -}}
@@ -51,7 +62,7 @@
 {{- if not (has $b.cleanup.retentionPolicy (list "count-and-age" "daily-weekly")) -}}{{- fail "clickhouse.backup.cleanup.retentionPolicy must be count-and-age or daily-weekly." -}}{{- end -}}
 {{- if not $b.cleanup.dryRun -}}
 {{- if ne $b.cleanup.retentionPolicy "daily-weekly" -}}{{- fail "S3 deletion requires cleanup.retentionPolicy=daily-weekly; count-and-age supports preview only." -}}{{- end -}}
-{{- if not $fixedImage -}}{{- fail "S3 deletion requires the verified Altinity 2.8.2 image digest." -}}{{- end -}}
+{{- if not (has $imageVersion (list "2.8.2" "2.8.4")) -}}{{- fail "S3 deletion requires a verified Altinity 2.8.2 or 2.8.4 image digest." -}}{{- end -}}
 {{/* Match backup_retention.RemoteCleaner.request: five reads per copy plus one spare.
      30 is backup_common.REQUEST_TIMEOUT_SECONDS; 10 is
      run_backup.PASSWORD_REVISION_READ_TIMEOUT_SECONDS for each Pod revision read. */}}
@@ -172,6 +183,13 @@ api:
   env:
     - name: API_USERNAME
       value: backup
+    {{- if eq (include "ao-data-platform.backupImageVersion" .) "2.8.4" }}
+    # Altinity 2.8.4 exempts these endpoints from API password checks.
+    - name: API_ENABLE_METRICS
+      value: "false"
+    - name: API_ENABLE_PPROF
+      value: "false"
+    {{- end }}
     # Overrides s3.compression_format above so a Pod starting before the config
     # Secret refreshes still writes tar. Change both settings together and keep
     # backup_common.REMOTE_EMBEDDED_DESCRIPTIONS in step.
