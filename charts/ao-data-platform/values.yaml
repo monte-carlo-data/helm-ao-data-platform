@@ -198,8 +198,10 @@ clickhouse:
       previousKey: ""             # see clickhouse.otel.externalSecret.previousKey
       refreshInterval: 1h
   # llm_worker — identity for the llm-worker Deployment. Reads the LLM job queue and appends
-  # results back (no mutations): SELECT on llm_batches/llm_inputs/llm_results, INSERT on
-  # llm_batches/llm_results. Created by the ExternalSecret below.
+  # results back (no mutations): SELECT on llm_batches/llm_inputs/llm_results/llm_worker_info,
+  # INSERT on llm_batches/llm_results/llm_worker_info. The worker serves every database where
+  # this user can see llm_batches; the chart grants only otel_traces tables. Created by the
+  # ExternalSecret below.
   llmWorker:
     secret: ao-clickhouse-llm-worker-credentials
     # CIDR list allowed to authenticate as llm_worker (in-cluster). Default open; tighten per env.

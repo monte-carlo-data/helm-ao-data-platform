@@ -122,6 +122,8 @@ spec:
                      specific database. -->
                 <query>GRANT CREATE DATABASE ON *.*</query>
                 <query>GRANT CREATE TABLE, CREATE VIEW, ALTER, SELECT, INSERT, DROP, OPTIMIZE ON otel_traces.*</query>
+                <!-- The schema Job checks the existing spans object on every DDL target. -->
+                <query>GRANT SELECT(cluster, host_name) ON system.clusters</query>
                 <!-- ALTER granted only on the specific system-log tables whose TTLs the schema Job
                      manages (ALTER TABLE system.<log> MODIFY TTL). Derived from the
                      modify_ttl_if_exists calls in templates/schema-job.yaml. Do not widen back to

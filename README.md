@@ -22,6 +22,12 @@ The ClickHouse instance ships with production hardening: a capped memory ceiling
 
 > **Chart-version bumps no longer recreate ClickHouse:** the ClickHouse operator propagates only a fixed allowlist of stable labels onto the resources it generates. A chart-version bump changes the volatile `helm.sh/chart` label, but that label is no longer stamped onto the StatefulSet's immutable `volumeClaimTemplates`, so the bump no longer forces a delete/recreate of the ClickHouse StatefulSet.
 
+> **Upgrading to 6.5.0:** adds a materialized `platform_export_marker` column to `spans_normalized`, holding each span's `montecarlo.agent_mcon` as a string. Existing parts compute it when read. The feedback view also copies each feedback span's `montecarlo.agent_mcon` into `agent_feedback.agent_mcon`. Feedback spans without the attribute give an empty value. Rows written before the upgrade keep theirs empty until `clickhouse.ttlDays` removes them. Monte Carlo writes some agents' traces into this store itself, such as agents it collects from a data platform, and sets `montecarlo.agent_mcon` on their spans. For those agents it shows only feedback rows that carry their value, so without this version it shows them no feedback. The upgrade does not restart ClickHouse or Keeper pods. A rollback keeps the column and the markers already written. New feedback rows get an empty value again, so new feedback for those agents stops appearing.
+
+> **Upgrading to 6.4.0:** adds four columns to `conversation_cluster_assignments` that record why each label was assigned. `reasoning` and `model_id` are set on labels a model assigned and are empty on rule labels. `rule_value` and `rule_threshold` hold the conversation's value and the bar it met, for rules that compare one field with a percentile bar, and are NULL otherwise. Rows written before the upgrade read as empty and NULL. Monte Carlo checks for the columns before it writes them, so it labels without reasons until the schema job adds them. The upgrade does not restart ClickHouse or Keeper pods. A rollback keeps the columns.
+
+> **Upgrading to 6.3.0:** adds a nullable `max_wait_seconds` column to `llm_batches`: how long a batch's reader waits for its results. An llm-worker that reads it works the most urgent batch first, and closes out a batch whose reader has stopped waiting once a grace period has passed (`DEADLINE_GRACE_SECONDS` on the worker). Batches written without a wait, including those from before the upgrade, get the worker's 850-second default. That worker serves every database its ClickHouse user can see that holds `llm_batches`. The chart grants the `llm_worker` user only `otel_traces` tables, so it serves `otel_traces` alone. It ignores `CH_DATABASE`, which the chart keeps setting for older workers, and logs `ch_database_ignored` once at startup. A batch still pending when that worker starts, or resumes after a pause, is closed out as failed without a model call once it is more than the grace period past its deadline: about 16 minutes after it was written, for a batch with the default wait. The worker checks for the column every 10 minutes, so one that starts before the schema job adds it uses the default until then. The upgrade does not restart ClickHouse or Keeper pods. A rollback keeps the column.
+
 > **Upgrading to 6.2.0:** new ClickHouse backups group their S3 tracking files into tar archives. Existing backups remain readable and are not rewritten. With backups enabled, `S3_COMPRESSION_FORMAT=tar` rolls the ClickHouse pods; installations with backups disabled are unaffected by this setting.
 >
 > 1. Apply `clickhouse.backup.schedule.suspend: true` in a separate deployment that keeps the chart version and other settings unchanged. With Helm, record this paused revision from `helm history <release>` for rollback.
@@ -694,9 +700,11 @@ CircleCI runs on every push:
 
 Monte Carlo maintains the schema and its per-table grants outside this repository. The files in `charts/ao-data-platform/sql/` are a generated copy: the SQL files and `grants.yaml`. Don't edit, add or remove them here. To propose a change, open an issue that describes it instead of a PR that edits these files.
 
-A schema change arrives as a new file. The schema job re-runs every file on each install and upgrade. `CREATE … IF NOT EXISTS` skips objects that already exist, so editing one would only change fresh installs. When a new file replaces a view's `SELECT`, the earlier file's statement is emptied and its comments are kept.
+A schema change arrives as a new file. The schema job re-runs every file on each install and upgrade. Before it starts, it checks every ClickHouse replica. The job stops if it cannot check a replica or if anything other than a plain view already uses the name `otel_traces.spans`. If the job reports a conflicting table, preserve its data and resolve the name conflict before retrying.
 
-`sql/MANIFEST.sha256` records each file's checksum, and the lint job fails when a file differs from it, is missing, or isn't listed. A second lint step re-checks the schema rules on the shipped files: every DDL statement runs `ON CLUSTER '{cluster}'`, every table uses a path-less `Replicated*` engine, and each view has one live `MODIFY QUERY`.
+`CREATE … IF NOT EXISTS` skips objects that already exist, so editing one would only change fresh installs. When a new file sets a materialized view's `SELECT` with `MODIFY QUERY`, the earlier file's statement is emptied and its comments are kept. A plain view's `SELECT` changes with `CREATE OR REPLACE VIEW` in a new file, which swaps the view in place on every run; the file that created the view stays as it is. Only the current replacement stays live; a later replacement empties the earlier replacement's statement and keeps its comments.
+
+`sql/MANIFEST.sha256` records each file's checksum, and the lint job fails when a file differs from it, is missing, or isn't listed. A second lint step re-checks the schema rules on the shipped files: every DDL statement runs `ON CLUSTER '{cluster}'`, every table uses a path-less `Replicated*` engine, and each view has at most one live query replacement (`MODIFY QUERY` or `CREATE OR REPLACE VIEW`).
 
 `sql/grants.yaml` lists the per-table grants of the `llm_worker` and `monte_carlo` users, and of `otel` (role `ingest`) when `clickhouse.otel.restrictGrants` is set. `templates/clickhouse-installation.yaml` renders them from the file, and the render fails if the file is missing, if it has a role other than `ingest`, `llm_worker` or `monte_carlo`, if a role is missing or empty, if a table name is invalid, or if a table has no privileges or an unknown one. Database-wide reads and server grants stay in the template.
 
@@ -761,9 +769,9 @@ to the normalized target tables. The stock `default` superuser is removed.
 
 | User | Reads | Writes | Used by | Provisioned |
 |------|-------|--------|---------|-------------|
-| `schema_owner` | `otel_traces.*` | full DDL on `otel_traces.*`, `ALTER` on 7 system-log tables², `SYSTEM FLUSH LOGS`, `CLUSTER` on `*.*`³ | schema-migration Job; the MV `DEFINER` | always |
+| `schema_owner` | `otel_traces.*`, cluster and host names in `system.clusters` | full DDL on `otel_traces.*`, `ALTER` on 7 system-log tables², `SYSTEM FLUSH LOGS`, `CLUSTER` on `*.*`³ | schema-migration Job; the MV `DEFINER` | always |
 | `otel` | full read (`restrictGrants=false`, default); `—` when `restrictGrants=true` | `INSERT` on `otel_traces.otel_traces` when `clickhouse.otel.restrictGrants=true` (otherwise unrestricted) | OTel collector | always |
-| `llm_worker` | `llm_batches`/`llm_inputs`/`llm_results`/`llm_worker_info` | `INSERT` on `llm_batches`/`llm_results`/`llm_worker_info` | llm-worker Deployment | always |
+| `llm_worker`⁵ | `llm_batches`/`llm_inputs`/`llm_results`/`llm_worker_info` | `INSERT` on `llm_batches`/`llm_results`/`llm_worker_info` | llm-worker Deployment | always |
 | `monte_carlo` | reader bundle¹, `READ ON REMOTE`⁴, `SYSTEM SYNC REPLICA` on `conversations_normalized` | `INSERT` on `llm_inputs`/`llm_batches`/`conversation_eval_scores`/`span_eval_scores`/`trajectory_trigger_ledger`/`conversation_cluster_assignments`/`conversations_normalized`/`conversation_rollup_watermarks`/`agent_feedback`/`agent_turn_links` | Monte Carlo (data-source monitoring + agent observability, incl. the conversation rollup writer) | always |
 | `probe` | `system.replicas` + table visibility (`SHOW TABLES` on `otel_traces.*`; no data reads) | — (`readonly=2` profile) | the `/ready` readiness handler (see [Writer-safe readiness](#writer-safe-readiness-ready)) | always (passwordless; no ExternalSecret) |
 | `readonly_user` | reader bundle¹ | — (`readonly=2`, so JDBC `SET` works) | humans / MCP / JDBC clients | `clickhouse.readonlyUser.enabled=true` |
@@ -792,6 +800,11 @@ object clause — the `ON *.*` form is a syntax error on this ClickHouse line �
 construction and the broadest grant in the release; the per-caller network ACL in `values.yaml` is
 what scopes who can wield it. `SYSTEM SYNC REPLICA` backs the exact-guarantee read in the
 watermark note above.
+
+⁵ **`llm_worker` grants pick the worker's databases** — an llm-worker from 6.3.0 on serves
+every database where this user can see `llm_batches`, and ignores `CH_DATABASE`. The chart grants
+it only `otel_traces` tables, so it serves `otel_traces` alone; a grant on another database that
+holds `llm_batches` would add that database to the worker.
 
 Each password-backed database user has an ExternalSecret sourcing its password from your secret store
 (see the per-user `*.externalSecret` values below). Backup and probe users have separate
@@ -1077,7 +1090,7 @@ helm upgrade ao-data-platform oci://registry-1.docker.io/montecarlodata/ao-data-
 | `keeper.metrics.networkPolicyFrom` | `[]` | NetworkPolicy peers (e.g. `namespaceSelector` + `podSelector`) admitted to Keeper's metrics port only, never the client port. Required when metrics and the NetworkPolicy are both on; the render fails otherwise. |
 | `keeper.podAnnotations` | `{}` | Extra annotations on the Keeper pods, e.g. scraper opt-in annotations. Changing them rolls the pods. |
 | `keeper.fourLetterWordAllowList` | `ruok,mntr,srvr,stat,conf` | Keeper four-letter-word commands served on the (unauthenticated) client port, trimmed from Keeper's broader built-in default. Must include `ruok` (liveness probe). Set `""` to fall back to Keeper's built-in default list. |
-| `llmWorker.replicaCount` | `1` | Number of `llm-worker` pods — `0` or `1` only (the template rejects `>1`; the worker has no job-claim semantics, so concurrent copies would double-process batches). Set to `0` to pause the worker declaratively (survives `helm upgrade`, unlike a manual `kubectl scale`). |
+| `llmWorker.replicaCount` | `1` | Number of `llm-worker` pods — `0` or `1` only (the template rejects `>1`; the worker has no job-claim semantics, so concurrent copies would double-process batches). Set to `0` to pause the worker declaratively (survives `helm upgrade`, unlike a manual `kubectl scale`). A worker that reads `max_wait_seconds` closes out, as failed, batches that waited past their deadline and grace period during the pause (see the 6.3.0 upgrade note). |
 | `llmWorker.image.repository` | `""` | Image repository for the `llm-worker` (required — e.g. `montecarlodata/ao-llm-worker`) |
 | `llmWorker.image.tag` | `""` | Image tag for the `llm-worker` |
 | `llmWorker.provider` | `bedrock` | LLM backend: `bedrock` (Claude on AWS Bedrock), `foundry` (Claude on Microsoft Foundry / Azure), or `vertex` (Claude on GCP Vertex AI). Selects `LLM_PROVIDER` and which provider-specific env the deployment renders. |
@@ -1169,6 +1182,10 @@ opentelemetry-collector:
                 clickhouse.altinity.com/app: chop
             topologyKey: kubernetes.io/hostname
 ```
+
+## End-user identity
+
+`spans_normalized.user_name` resolves end-user identity when queried, including for existing spans. It uses the first nonempty value from resource `user_name`, resource `snow.user.name`, span `montecarlo.user_name`, and span `user.id`. Missing identity is an empty string. The `spans` view exposes the same field. Installing this schema does not rewrite existing span data. A chart rollback retains the added column and view definition.
 
 ## Code-agent feedback
 

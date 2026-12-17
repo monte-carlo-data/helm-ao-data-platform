@@ -97,10 +97,6 @@ class FeedbackDefinitionTests(unittest.TestCase):
     def test_fresh_and_upgrade_view_queries_match(self):
         for create_name, upgrade_name in (
             (
-                "0032_code_agent_feedback_mv.sql",
-                "0036_code_agent_feedback_collector_categories.sql",
-            ),
-            (
                 "0033_code_agent_run_links_mv.sql",
                 "0037_code_agent_run_links_native_filters.sql",
             ),
@@ -116,6 +112,18 @@ class FeedbackDefinitionTests(unittest.TestCase):
                     .strip()
                 )
                 self.assertEqual(create, upgrade)
+
+    def test_one_file_sets_the_feedback_view_query(self):
+        # Fresh installs and upgrades both end on the query this file sets.
+        current = (SQL_DIR / "0046_feedback_agent_marker.sql").read_text()
+        self.assertEqual(
+            current.count("ALTER TABLE otel_traces.code_agent_feedback_mv ON CLUSTER"), 1
+        )
+        retired = (SQL_DIR / "0036_code_agent_feedback_collector_categories.sql").read_text()
+        statements = [
+            line for line in retired.splitlines() if not line.lstrip().startswith("--")
+        ]
+        self.assertEqual([line for line in statements if line.strip()], [])
 
 
 @unittest.skipUnless(os.getenv("RUN_FEEDBACK_RUNTIME") == "1", "opt-in ClickHouse test")
@@ -213,6 +221,12 @@ class FeedbackStorageTests(unittest.TestCase):
         cls.apply([path for path in paths if int(path.name[:4]) <= 29])
         cls.execute(
             "INSERT INTO otel_traces.agent_feedback (service_name, agent_mcon, request_id, positive, has_comment, submitted_at, collected_at) VALUES ('upgrade-seed', 'existing-agent', 'request', true, false, now64(6), now64(6))"
+        )
+        cls.execute(
+            "INSERT INTO otel_traces.llm_batches (batch_id, status) VALUES ('00000000-0000-0000-0000-000000000041', 'pending')"
+        )
+        cls.execute(
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at) VALUES ('00000000-0000-0000-0000-000000000044', 'upgrade-seed', 'existing-conversation', 1, 'existing', 'existing', 1, '00000000-0000-0000-0000-000000000044', now64(9))"
         )
         cls.apply([path for path in paths if int(path.name[:4]) > 29])
 
@@ -988,6 +1002,102 @@ class FeedbackStorageTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(rows[spans[name]["SpanId"]], expected)
 
+    def test_batch_wait_column_is_nullable_for_existing_and_older_writers(self):
+        # The worker defaults a NULL wait; a non-null default such as 0 would
+        # close every batch from an older writer out at once.
+        self.assertEqual(
+            self.execute(
+                f"SELECT type FROM system.columns WHERE database = '{self.database}' AND table = 'llm_batches' AND name = 'max_wait_seconds'"
+            ),
+            [{"type": "Nullable(UInt32)"}],
+        )
+        older, newer = str(uuid.uuid4()), str(uuid.uuid4())
+        self.execute(
+            f"INSERT INTO otel_traces.llm_batches (batch_id, status) VALUES ('{older}', 'pending');"
+            f"INSERT INTO otel_traces.llm_batches (batch_id, status, max_wait_seconds) VALUES ('{newer}', 'pending', 240)"
+        )
+        waits = {
+            row["batch_id"]: row["max_wait_seconds"]
+            for row in self.execute(
+                f"SELECT toString(batch_id) AS batch_id, max_wait_seconds FROM otel_traces.llm_batches WHERE batch_id IN ('00000000-0000-0000-0000-000000000041', '{older}', '{newer}')"
+            )
+        }
+        self.assertEqual(
+            waits,
+            {
+                "00000000-0000-0000-0000-000000000041": None,
+                older: None,
+                newer: 240,
+            },
+        )
+
+    def test_user_identity_is_resolved_in_both_span_reads(self):
+        cases = [
+            (
+                {"user_name": "normalized", "snow.user.name": "cortex"},
+                {"montecarlo.user_name": "genie"},
+                "normalized",
+            ),
+            ({"user_name": "", "snow.user.name": "cortex"}, {}, "cortex"),
+            ({"snow.user.name": "cortex"}, {"montecarlo.user_name": "genie"}, "cortex"),
+            ({"snow.user.name": ""}, {"montecarlo.user_name": "genie"}, "genie"),
+            ({}, {"montecarlo.user_name": "genie", "user.id": "sdk"}, "genie"),
+            ({}, {"user.id": "sdk"}, "sdk"),
+            ({}, {}, ""),
+        ]
+        rows = [
+            self.span(attrs, ResourceAttributes=resource, SpanId=f"{i:016x}")
+            for i, (resource, attrs, _) in enumerate(cases)
+        ]
+        self.insert(rows)
+        for table in ("spans_normalized", "spans"):
+            result = self.execute(
+                f"SELECT span_id, user_name FROM otel_traces.{table} "
+                f"WHERE service_name = '{self.service}' ORDER BY span_id"
+            )
+            self.assertEqual([row["user_name"] for row in result], [case[2] for case in cases])
+
+    def test_label_reason_columns_default_for_existing_and_older_writers(self):
+        # A writer that predates the columns leaves them out, and rule labels leave the
+        # rule columns NULL, so they must not default to a value a reader takes as real.
+        self.assertEqual(
+            self.execute(
+                f"SELECT name, type FROM system.columns WHERE database = '{self.database}' AND table = 'conversation_cluster_assignments' AND name IN ('reasoning', 'model_id', 'rule_value', 'rule_threshold') ORDER BY name"
+            ),
+            [
+                {"name": "model_id", "type": "LowCardinality(String)"},
+                {"name": "reasoning", "type": "String"},
+                {"name": "rule_threshold", "type": "Nullable(Float64)"},
+                {"name": "rule_value", "type": "Nullable(Float64)"},
+            ],
+        )
+        older, newer = str(uuid.uuid4()), str(uuid.uuid4())
+        self.execute(
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at) "
+            f"VALUES ('{older}', 'older-writer', 'conversation', 1, 'k', 'k', 1, '{older}', now64(9));"
+            "INSERT INTO otel_traces.conversation_cluster_assignments (space_uuid, service_name, conversation_id, taxonomy_version, cluster_key, predicted_cluster_key, confidence, batch_id, classified_at, reasoning, model_id, rule_value, rule_threshold) "
+            f"VALUES ('{newer}', 'newer-writer', 'conversation', 1, 'k', 'k', 1, '{newer}', now64(9), 'why', 'model', 12.5, 10)"
+        )
+        rows = {
+            row["space_uuid"]: (
+                row["reasoning"],
+                row["model_id"],
+                row["rule_value"],
+                row["rule_threshold"],
+            )
+            for row in self.execute(
+                f"SELECT toString(space_uuid) AS space_uuid, reasoning, model_id, rule_value, rule_threshold FROM otel_traces.conversation_cluster_assignments WHERE space_uuid IN ('00000000-0000-0000-0000-000000000044', '{older}', '{newer}')"
+            )
+        }
+        self.assertEqual(
+            rows,
+            {
+                "00000000-0000-0000-0000-000000000044": ("", "", None, None),
+                older: ("", "", None, None),
+                newer: ("why", "model", 12.5, 10.0),
+            },
+        )
+
     def test_upgrade_is_repeatable_and_preserves_existing_writer(self):
         migrated = self.execute(
             "SELECT source, cleared, positive, target_id, target_kind, toUnixTimestamp64Nano(feedback_span_time) AS feedback_time FROM otel_traces.agent_feedback WHERE service_name = 'upgrade-seed'"
@@ -1018,6 +1128,25 @@ class FeedbackStorageTests(unittest.TestCase):
         self.assertEqual(len(self.select("agent_feedback")), 2)
         self.assertEqual(self.select("spans_normalized"), [])
 
+    def test_feedback_keeps_the_agent_marker(self):
+        marker = "MCON++account++warehouse++aiagent++exported-agent"
+        self.insert(
+            [
+                self.feedback(
+                    **{
+                        "montecarlo.feedback.trace_id": self.target,
+                        "gen_ai.evaluation.score.label": "negative",
+                        "montecarlo.agent_mcon": marker,
+                    }
+                ),
+                self.feedback(**{"montecarlo.feedback.trace_id": self.target}),
+            ]
+        )
+        self.assertEqual(
+            self.select("agent_feedback", "agent_mcon", "ORDER BY agent_mcon"),
+            [{"agent_mcon": ""}, {"agent_mcon": marker}],
+        )
+
     def test_existing_feedback_view_gets_collector_fix_on_upgrade(self):
         # Simulate an already-installed view. CREATE IF NOT EXISTS alone cannot fix it.
         initial = (SQL_DIR / "0032_code_agent_feedback_mv.sql").read_text()
@@ -1043,7 +1172,7 @@ class FeedbackStorageTests(unittest.TestCase):
             self.assertEqual(
                 self.select("agent_feedback", "categories"), [{"categories": []}]
             )
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
             after = self.feedback(
                 **{
                     "montecarlo.feedback.trace_id": self.target,
@@ -1060,7 +1189,7 @@ class FeedbackStorageTests(unittest.TestCase):
                 [{"categories": ["incorrect"]}],
             )
         finally:
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
 
     def test_upgrade_stops_linking_inferred_run_ids(self):
         # Replace the previous query, which serialized inferred dates as strings.
@@ -1217,7 +1346,7 @@ GROUP BY service_name, run_id, trace_id;
 
     def test_upgrade_stops_extracting_inferred_feedback_run_ids(self):
         current = (
-            SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"
+            SQL_DIR / "0046_feedback_agent_marker.sql"
         ).read_text()
         previous = current.replace(
             "ifNull(dynamicElement(SpanAttributes.montecarlo.feedback.run_id, 'String'), '') AS rated_run_id",
@@ -1231,7 +1360,7 @@ GROUP BY service_name, run_id, trace_id;
                 self.select("agent_feedback", "target_id"),
                 [{"target_id": "2026-01-05"}],
             )
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
             after = self.feedback(**{"montecarlo.feedback.run_id": "2026-1-5"})
             self.insert([after], legacy_inference=True)
             self.assertEqual(
@@ -1253,7 +1382,7 @@ GROUP BY service_name, run_id, trace_id;
                 [{"target_id": "2026-1-5"}],
             )
         finally:
-            self.apply([SQL_DIR / "0036_code_agent_feedback_collector_categories.sql"])
+            self.apply([SQL_DIR / "0046_feedback_agent_marker.sql"])
 
     def test_feedback_table_backlog_rejects_insert_and_recovers(self):
         self.execute("SYSTEM STOP MERGES otel_traces.agent_feedback")

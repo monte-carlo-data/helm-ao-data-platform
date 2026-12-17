@@ -1,5 +1,5 @@
 -- Invalid feedback never rejects ordinary spans in the same inserted block.
--- Keep this query identical to 0036_code_agent_feedback_collector_categories.sql.
+-- Creates the view on a fresh install. 0046_feedback_agent_marker.sql sets its current query.
 CREATE MATERIALIZED VIEW IF NOT EXISTS otel_traces.code_agent_feedback_mv ON CLUSTER '{cluster}'
 TO otel_traces.agent_feedback
 DEFINER = schema_owner SQL SECURITY DEFINER
