@@ -117,12 +117,14 @@ spec:
               # Scope covers spans telemetry plus its derived annotations — the
               # conversations source (conversations_normalized), the conversation
               # and span eval scores, the cluster assignments, and the trajectory
-              # trigger ledger, feedback, and mappings from turns and runs to traces —
+              # trigger ledger, feedback, mappings from turns and runs to traces, and
+              # the warehouse compute attributed to agent queries —
               # all designed to age out in lockstep with the telemetry they annotate.
               # Excluded: the llm_* tables are LLM-worker queue state, not telemetry,
-              # and keep their own fixed TTL (sql/0008–0010). llm_worker_info and
-              # conversation_rollup_watermarks are current-state control metadata
-              # and carry no TTL at all (sql/0017, sql/0023).
+              # and keep their own fixed TTL (sql/0008–0010). llm_worker_info,
+              # conversation_rollup_watermarks and agent_query_attribution_watermark
+              # are current-state control metadata and carry no TTL at all
+              # (sql/0017, sql/0023, sql/0047).
               echo "Applying {{ .Values.clickhouse.ttlDays }}-day TTL to telemetry tables..."
               modify_ttl otel_traces.otel_traces "toDate(Timestamp) + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
               modify_ttl otel_traces.otel_traces_trace_id_ts "toDate(Start) + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
@@ -135,6 +137,7 @@ spec:
               modify_ttl otel_traces.agent_feedback "submitted_at + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
               modify_ttl otel_traces.agent_turn_links "turn_start_time + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
               modify_ttl otel_traces.code_agent_run_links "toDateTime(last_seen) + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
+              modify_ttl otel_traces.agent_query_attribution "start_time + toIntervalDay({{ .Values.clickhouse.ttlDays }})"
               echo "TTL configuration complete."
               # Cap system log retention at 7 days. CH otherwise grows these
               # tables without bound, which dominates disk over months on small

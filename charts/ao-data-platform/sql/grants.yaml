@@ -27,6 +27,9 @@ monte_carlo:
   # first, and without SYSTEM SYNC REPLICA that read fails on every call.
   conversations_normalized: [INSERT, SYSTEM SYNC REPLICA]
   conversation_rollup_watermarks: [INSERT]
+  # The warehouse usage loader writes attributed query compute and its per-agent watermark.
+  agent_query_attribution: [INSERT]
+  agent_query_attribution_watermark: [INSERT]
 
 # The OpenTelemetry collector writes raw spans only.
 ingest:

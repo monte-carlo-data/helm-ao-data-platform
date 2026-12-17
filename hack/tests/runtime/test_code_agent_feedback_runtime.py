@@ -1435,6 +1435,114 @@ GROUP BY service_name, run_id, trace_id;
                 self.assertIn("Replicated", definition)
                 self.assertIn(f"toIntervalDay({days})", definition)
 
+    def test_query_attribution_retention_and_newest_row_per_key(self):
+        statements = dict(
+            re.findall(
+                r'modify_ttl otel_traces\.(\w+) "([^"]+)"',
+                (CHART / "templates/schema-job.yaml").read_text(),
+            )
+        )
+        # The watermark is current-state metadata, so it must never expire.
+        self.assertNotIn("agent_query_attribution_watermark", statements)
+        expression = statements["agent_query_attribution"].replace(
+            "{{ .Values.clickhouse.ttlDays }}", "45"
+        )
+        self.execute(
+            f"ALTER TABLE otel_traces.agent_query_attribution ON CLUSTER 'feedback_test' MODIFY TTL {expression} SETTINGS materialize_ttl_after_modify = 0"
+        )
+        self.assertIn(
+            "toIntervalDay(45)",
+            self.execute("SHOW CREATE TABLE otel_traces.agent_query_attribution")[0][
+                "statement"
+            ],
+        )
+        self.assertNotIn(
+            "TTL",
+            self.execute(
+                "SHOW CREATE TABLE otel_traces.agent_query_attribution_watermark"
+            )[0]["statement"],
+        )
+
+        warehouse = str(uuid.uuid4())
+        agent, other_agent = sorted(str(uuid.uuid4()) for _ in range(2))
+        # One start time keeps every row in one partition, whatever the time of day.
+        start = f"{self.day} 12:00:00"
+        attribution = (
+            "INSERT INTO otel_traces.agent_query_attribution (account_uuid, warehouse_uuid, query_id, root_query_id, start_time, end_time, attributed_compute, compute_unit, updated_time) "
+            f"VALUES ('{warehouse}', '{warehouse}', '{{}}', 'q', '{start}', '{start}', {{}}, 'snowflake_credits', '{{}}')"
+        )
+        watermark = (
+            "INSERT INTO otel_traces.agent_query_attribution_watermark (account_uuid, warehouse_uuid, agent_uuid, collected_through) "
+            f"VALUES ('{warehouse}', '{warehouse}', '{{}}', '{{}}')"
+        )
+        tables = ("agent_query_attribution", "agent_query_attribution_watermark")
+        newest_queries = [
+            {"query_id": "c", "attributed_compute": 0.5},
+            {"query_id": "q", "attributed_compute": 2.5},
+        ]
+        newest_watermarks = [
+            {"agent": agent, "collected_through": "2026-01-02 00:00:00.000000"},
+            {"agent": other_agent, "collected_through": "2026-01-03 00:00:00.000000"},
+        ]
+        queries_sql = (
+            "SELECT query_id, argMax(attributed_compute, updated_time) AS attributed_compute "
+            f"FROM otel_traces.agent_query_attribution WHERE warehouse_uuid = '{warehouse}' "
+            "GROUP BY query_id ORDER BY query_id"
+        )
+        watermarks_sql = (
+            "SELECT toString(agent_uuid) AS agent, toString(max(collected_through)) AS collected_through "
+            f"FROM otel_traces.agent_query_attribution_watermark WHERE warehouse_uuid = '{warehouse}' "
+            "GROUP BY agent_uuid ORDER BY agent"
+        )
+        self.execute(";".join(f"SYSTEM STOP MERGES otel_traces.{t}" for t in tables))
+        try:
+            self.execute(
+                ";".join(
+                    [
+                        attribution.format("q", 2.5, "2026-01-02 00:00:00"),
+                        attribution.format("q", 1.0, "2026-01-01 00:00:00"),
+                        attribution.format("c", 0.5, "2026-01-02 00:00:00"),
+                        watermark.format(agent, "2026-01-02 00:00:00"),
+                        watermark.format(agent, "2026-01-01 00:00:00"),
+                        watermark.format(other_agent, "2026-01-03 00:00:00"),
+                    ]
+                )
+            )
+            # Every copy is stored before the merge, and reads already pick the newest.
+            self.assertEqual(
+                self.execute(
+                    "SELECT toUInt8(count()) AS copies FROM otel_traces.agent_query_attribution "
+                    f"WHERE warehouse_uuid = '{warehouse}' AND query_id = 'q'"
+                ),
+                [{"copies": 2}],
+            )
+            self.assertEqual(self.execute(queries_sql), newest_queries)
+            self.assertEqual(self.execute(watermarks_sql), newest_watermarks)
+        finally:
+            self.execute(
+                ";".join(f"SYSTEM START MERGES otel_traces.{t}" for t in tables)
+            )
+        self.execute(
+            ";".join(f"OPTIMIZE TABLE otel_traces.{t} FINAL" for t in tables)
+        )
+        # A late write with an older version must not replace the newer row at merge,
+        # and a merge keeps one row per query and one per agent.
+        self.assertEqual(
+            self.execute(
+                "SELECT query_id, attributed_compute FROM otel_traces.agent_query_attribution "
+                f"WHERE warehouse_uuid = '{warehouse}' ORDER BY query_id"
+            ),
+            newest_queries,
+        )
+        self.assertEqual(
+            self.execute(
+                "SELECT toString(agent_uuid) AS agent, toString(collected_through) AS collected_through "
+                f"FROM otel_traces.agent_query_attribution_watermark WHERE warehouse_uuid = '{warehouse}' "
+                "ORDER BY agent"
+            ),
+            newest_watermarks,
+        )
+
     def test_trace_lookup_uses_projection_and_reads_a_bounded_granule(self):
         self.execute(
             "INSERT INTO otel_traces.code_agent_run_links "
