@@ -7,10 +7,11 @@
 -- attributed_compute is in compute_unit, for example 'snowflake_credits'. It is not money.
 --
 -- Each collection re-writes every row in its lookback with a newer updated_time.
--- ReplicatedReplacingMergeTree(updated_time) keeps the newest row per query at merge.
--- Until a merge runs, an older copy stays queryable, so reads keep the newest copy
--- themselves (argMax by updated_time, or FINAL). A writer must state updated_time: a row
--- without it stores the epoch and loses to every other copy.
+-- ReplicatedReplacingMergeTree(updated_time) keeps the newest row per query within a
+-- start_time day at merge. A merge never joins copies on different days. Before a merge,
+-- an older copy also stays queryable. Reads keep the newest copy themselves (argMax by
+-- updated_time, or FINAL). A writer must state updated_time: a row without it stores the
+-- epoch and loses to every other copy.
 --
 -- The 30-day TTL matches the spans; the schema Job's ttlDays ALTER is the source of truth
 -- on upgrades.
