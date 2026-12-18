@@ -145,7 +145,7 @@ class BackupChartTests(unittest.TestCase):
         spec = pod(self.chi)
         self.assertEqual(spec["serviceAccountName"], account["metadata"]["name"])
         sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
-        self.assertEqual(sidecar["image"], "altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5")
+        self.assertEqual(sidecar["image"], "altinity/clickhouse-backup:2.8.4@sha256:c824d641f17eed6ae600500ad0dc735a3bd61aa5606f23a402da4d916d95a054")
         self.assertEqual(sidecar["command"], ["/bin/sh", "/scripts/start-backup.sh"])
         data_volume = self.chi["spec"]["defaults"]["templates"]["dataVolumeClaimTemplate"]
         mounts = {mount["mountPath"]: mount for mount in sidecar["volumeMounts"]}
@@ -153,6 +153,8 @@ class BackupChartTests(unittest.TestCase):
         self.assertNotIn("subPath", mounts["/etc/clickhouse-backup"])
         self.assertTrue(mounts["/etc/clickhouse-backup"]["readOnly"])
         env = {item["name"]: item for item in sidecar["env"]}
+        self.assertEqual(env["API_ENABLE_METRICS"]["value"], "false")
+        self.assertEqual(env["API_ENABLE_PPROF"]["value"], "false")
         self.assertEqual(env["GOMEMLIMIT"]["value"], "400MiB")
         self.assertEqual(env["S3_COMPRESSION_FORMAT"]["value"], "tar")
         self.assertNotIn("CLICKHOUSE_TIMEOUT", env)
@@ -501,6 +503,7 @@ class BackupChartTests(unittest.TestCase):
             job = one(docs, "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
             settings = {item["name"]: item.get("value") for item in job["containers"][0]["env"]}
             self.assertEqual(settings["BACKUP_RETENTION_POLICY"], "daily-weekly")
+            self.assertEqual(settings["BACKUP_CLEANUP_IMAGE_VERSION"], "2.8.4")
             self.assertEqual(settings["BACKUP_DAILY_DAYS"], "8")
             self.assertEqual(settings["BACKUP_HISTORY_DAYS"], "35")
             self.assertEqual(settings["BACKUP_CLEANUP_DRY_RUN"], str(dry_run).lower())
@@ -517,11 +520,44 @@ class BackupChartTests(unittest.TestCase):
                 render(*settings, "clickhouse.backup.cleanup." + invalid)
         old_image = "altinity/clickhouse-backup:2.8.1@sha256:08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4"
         render(*settings, "clickhouse.backup.sidecar.image=" + old_image)
-        render("clickhouse.backup.sidecar.image=" + old_image,
-               "clickhouse.backup.localCleanup.enabled=true", "clickhouse.backup.localCleanup.dryRun=false")
-        with self.assertRaisesRegex(AssertionError, "2.8.2 image digest"):
+        with self.assertRaisesRegex(AssertionError, "2.8.2 or 2.8.4 image digest"):
             render(*settings, "clickhouse.backup.sidecar.image=" + old_image,
                    "clickhouse.backup.cleanup.dryRun=false")
+
+    def test_local_deletion_requires_the_fixed_image_even_from_a_mirror(self):
+        for digest in ("08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4",
+                       "bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5"):
+            with self.subTest(digest=digest):
+                options = ("clickhouse.backup.sidecar.image=mirror.example.org/backup@sha256:" + digest,
+                           "clickhouse.backup.localCleanup.enabled=true")
+                render(*options, "clickhouse.backup.localCleanup.dryRun=true")
+                with self.assertRaisesRegex(AssertionError, "Database-disk deletion requires Altinity 2.8.4"):
+                    render(*options, "clickhouse.backup.localCleanup.dryRun=false")
+
+    def test_mirrored_images_configure_s3_cleanup_and_protect_backup_endpoints(self):
+        images = {
+            "2.8.2": "bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5",
+            "2.8.4": "c824d641f17eed6ae600500ad0dc735a3bd61aa5606f23a402da4d916d95a054",
+        }
+        for version, digest in images.items():
+            with self.subTest(version=version):
+                image = "mirror.example.org/backup@sha256:" + digest
+                docs = render("clickhouse.backup.sidecar.image=" + image,
+                              "clickhouse.backup.cleanup.enabled=true", "clickhouse.backup.cleanup.dryRun=false",
+                              "clickhouse.backup.localCleanup.enabled=true",
+                              "clickhouse.backup.localCleanup.dryRun=" + str(version == "2.8.2").lower())
+                job = one(docs, "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+                settings = {item["name"]: item.get("value") for item in job["containers"][0]["env"]}
+                self.assertEqual(settings["BACKUP_CLEANUP_IMAGE_VERSION"], version)
+                spec = pod(one(docs, "ClickHouseInstallation"))
+                sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
+                self.assertEqual(sidecar["image"], image)
+                env = {item["name"]: item.get("value") for item in sidecar["env"]}
+                for name in ("API_ENABLE_METRICS", "API_ENABLE_PPROF"):
+                    if version == "2.8.2":
+                        self.assertNotIn(name, env)
+                    else:
+                        self.assertEqual(env[name], "false")
 
     def test_long_s3_delete_wait_wires_both_limits_without_adding_another_job_budget(self):
         docs = render("clickhouse.backup.cleanup.enabled=true", "clickhouse.backup.cleanup.dryRun=false",
@@ -681,9 +717,9 @@ class BackupChartTests(unittest.TestCase):
             "clickhouse.backup.serviceAccount.name=default": "dedicated account",
             "clickhouse.backup.api.existingSecret=": "exactly one",
             "clickhouse.backup.api.passwordRevision=": "passwordRevision",
-            "clickhouse.backup.sidecar.image=": "verified Altinity 2.8.1 or 2.8.2 digest",
-            "clickhouse.backup.sidecar.image=altinity/clickhouse-backup:2.8.1": "verified Altinity 2.8.1 or 2.8.2 digest",
-            "clickhouse.backup.sidecar.image=mirror.example.org/backup@sha256:" + "0" * 64: "verified Altinity 2.8.1 or 2.8.2 digest",
+            "clickhouse.backup.sidecar.image=": "verified Altinity 2.8.1, 2.8.2 or 2.8.4 digest",
+            "clickhouse.backup.sidecar.image=altinity/clickhouse-backup:2.8.1": "verified Altinity 2.8.1, 2.8.2 or 2.8.4 digest",
+            "clickhouse.backup.sidecar.image=mirror.example.org/backup@sha256:" + "0" * 64: "verified Altinity 2.8.1, 2.8.2 or 2.8.4 digest",
             "clickhouse.backup.probe.secret=ao-clickhouse-backup-credentials": "separate Secrets",
             "clickhouse.backup.user.secret=ao-clickhouse-auth-methods": "shared auth bundle",
             "clickhouse.backup.probe.secret=ao-clickhouse-otel-credentials": "another ClickHouse user",

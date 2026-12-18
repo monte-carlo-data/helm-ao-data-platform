@@ -1,8 +1,8 @@
 apiVersion: v2
 name: ao-data-platform
 description: Monte Carlo data platform — ClickHouse, OTel collector, and schema management
-# 6.6.0 adds the agent query attribution tables. See README "Upgrading to 6.6.0".
-version: 6.6.0
+# 6.7.0 batches S3 backup deletes with Altinity 2.8.4. See README "Upgrading to 6.7.0".
+version: 6.7.0
 type: application
 # minDomains on the ClickHouse/Keeper zone topologySpreadConstraints is GA in
 # Kubernetes 1.30. Declare the floor so a render/install against an older API

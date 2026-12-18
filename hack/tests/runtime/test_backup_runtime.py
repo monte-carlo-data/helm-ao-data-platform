@@ -23,10 +23,9 @@ import xml.etree.ElementTree as ET
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_backup_chart import CHART, one, render, render_secret_template
+from test_backup_chart import CHART, one, pod, render, render_secret_template
 
 CH_IMAGE = os.environ.get("CLICKHOUSE_TEST_IMAGE", "clickhouse/clickhouse-server:26.4.3")
-BACKUP_IMAGE = os.environ.get("BACKUP_TEST_IMAGE", "altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5")
 PYTHON_IMAGE = os.environ.get("BACKUP_PYTHON_IMAGE", "python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e")
 S3_IMAGE = os.environ.get("BACKUP_S3_IMAGE", "chainguard/minio@sha256:0f95aa412a12351a95bb43c3b54b66440eb0aa022bb3f3458942678a489e915b")
 WRAPPER = CHART / "files/clickhouse-backup/start-backup.sh"
@@ -259,14 +258,23 @@ class Database:
             docker("volume", "rm", self.data_volume, check=False)
 
 
+def backup_documents(image=None):
+    overrides = ["clickhouse.backup.sidecar.image=" + image] if image else []
+    return render("tls.enabled=false", "clickhouse.admin.enabled=true",
+                  "clickhouse.admin.externalSecret.secretStoreRef.name=ci-placeholder",
+                  "clickhouse.admin.externalSecret.remoteRef.key=ci-admin",
+                  "clickhouse.backup.cleanup.enabled=true", *overrides)
+
+
 class BackupRuntimeHelpers:
     """Shared setup and containers, without inherited test methods."""
 
     @classmethod
     def setUpClass(cls):
-        cls.documents = render("tls.enabled=false", "clickhouse.admin.enabled=true",
-                               "clickhouse.admin.externalSecret.secretStoreRef.name=ci-placeholder",
-                               "clickhouse.admin.externalSecret.remoteRef.key=ci-admin")
+        cls.documents = backup_documents(os.environ.get("BACKUP_TEST_IMAGE"))
+        job = one(cls.documents, "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        cls.backup_image_version = next(item["value"] for item in job["containers"][0]["env"]
+                                        if item["name"] == "BACKUP_CLEANUP_IMAGE_VERSION")
         cls.passwords = {name: "dummy-" + uuid.uuid4().hex for name in
                          ("admin", "otel", "schema_owner", "llm_worker", "monte_carlo", "backup", "backup_probe")}
 
@@ -299,6 +307,11 @@ class BackupRuntimeHelpers:
                "--env", "BACKUP_PASSWORD_REVISION=" + revision,
                "--mount", f"type=bind,source={root / 'scripts'},target=/scripts,readonly",
                "--entrypoint", "/bin/sh"]
+        spec = pod(one(self.documents, "ClickHouseInstallation"))
+        sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
+        for item in sidecar["env"]:
+            if item["name"] in ("API_ENABLE_METRICS", "API_ENABLE_PPROF"):
+                args += ["--env", item["name"] + "=" + item["value"]]
         if database.s3_credentials:
             # Native S3 deletion follows the disk's environment-credential
             # setting, separately from the catalog credentials in config.yml.
@@ -311,7 +324,8 @@ class BackupRuntimeHelpers:
             args += ["--mount", source + f",target={target},readonly"]
         if database.data_volume:
             args += ["--mount", f"type=volume,source={database.data_volume},target=/var/lib/clickhouse"]
-        docker(*args, BACKUP_IMAGE, "/scripts/start-backup.sh")
+        docker(*args, sidecar["image"], "/scripts/start-backup.sh")
+        database.backup_container = name
         return name
 
 
@@ -352,6 +366,7 @@ class BackupRuntimeHelpers:
                "--tmpfs", "/data:rw,size=268435456,uid=65532,gid=65532",
                "--env", "MINIO_ROOT_USER=" + credentials["access_key"],
                "--env", "MINIO_ROOT_PASSWORD=" + credentials["secret_key"],
+               "--env", "MINIO_PROMETHEUS_AUTH_TYPE=public",
                S3_IMAGE, "server", "/data", "--address", ":9001", "--console-address", ":9002")
         s3_environment = {"S3_ACCESS_KEY": credentials["access_key"], "S3_SECRET_KEY": credentials["secret_key"]}
         s3_script = "import json, os, time, urllib.request\n" + inspect.getsource(local_s3_request)
@@ -552,6 +567,10 @@ except urllib.error.HTTPError as error:
         self.assertTrue(source["password"])
         self.update_projection(self.root / "config", source)
         self.assert_started(name, database)
+        for path in ("/metrics", "/debug/pprof/"):
+            self.assertIn(self.request_status(database, path, password=""), (401, 404))
+        health_status = 401 if self.backup_image_version in ("2.8.1", "2.8.2") else 200
+        self.assertEqual(self.request_status(database, "/health", password=""), health_status)
 
     def test_stock_wrapper_waits_for_empty_or_mismatched_api_credentials(self):
         database = self.db()

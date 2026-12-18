@@ -10,6 +10,7 @@ retried. S3 version expiry is a separate bucket setting.
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
 import time
 
 from backup_common import (BackupError, CleanupStopped, RequestNotSent, REQUEST_TIMEOUT_SECONDS,
@@ -121,6 +122,7 @@ class RemoteCleaner:
         if len({id(api) for api in apis}) != len(apis) or len(set(endpoints)) != len(endpoints):
             raise BackupError("Cleanup requires different ClickHouse copy endpoints.")
         self.delete_timeout = validate_delete_timeout(delete_timeout)
+        self.image_version = os.environ.get("BACKUP_CLEANUP_IMAGE_VERSION")
         self.apis = tuple(apis)
         self.daily_days, self.history_days = daily_days, history_days
         self.clock, self.deadline = clock, clock() + timeout
@@ -188,9 +190,11 @@ class RemoteCleaner:
     def snapshot(self):
         self.idle()
         if self.execute:
+            if self.image_version not in ("2.8.2", "2.8.4"):
+                raise BackupError("S3 deletion stopped: BACKUP_CLEANUP_IMAGE_VERSION is missing or unsupported.")
             for index in range(len(self.apis)):
-                if self.request(index, "GET", "/backup/version") != [{"version": "2.8.2"}]:
-                    raise BackupError("S3 deletion requires clickhouse-backup 2.8.2 on every copy.")
+                if self.request(index, "GET", "/backup/version") != [{"version": self.image_version}]:
+                    raise BackupError(f"S3 deletion requires clickhouse-backup {self.image_version} on every copy.")
         remote = [validated_rows(self.request(i, "GET", "/backup/list/remote"), "remote")
                   for i in range(len(self.apis))]
         if any(rows != remote[0] for rows in remote[1:]):

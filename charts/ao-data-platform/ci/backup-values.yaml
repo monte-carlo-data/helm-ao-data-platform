@@ -10,8 +10,6 @@ clickhouse:
       path: render-test
     serviceAccount:
       name: ci-clickhouse-backup
-    sidecar:
-      image: altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5
     user:
       externalSecret:
         secretStoreRef:

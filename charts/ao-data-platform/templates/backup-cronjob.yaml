@@ -109,6 +109,8 @@ spec:
                 {{- if $b.cleanup.enabled }}
                 - name: BACKUP_CLEANUP_ENABLED
                   value: "true"
+                - name: BACKUP_CLEANUP_IMAGE_VERSION
+                  value: {{ include "ao-data-platform.backupImageVersion" . | quote }}
                 - name: BACKUP_CLEANUP_DRY_RUN
                   value: {{ $b.cleanup.dryRun | quote }}
                 - name: BACKUP_RETENTION_POLICY

@@ -10,8 +10,8 @@ The pinned server's dedicated delete endpoint is synchronous. Never resend a
 request after an uncertain response. Do not run manual backup, restore, or
 remote deletion commands alongside the scheduler; the API has no shared lock
 across copies. An idle check reduces races but cannot lock out a separate tool.
-https://github.com/Altinity/clickhouse-backup/blob/v2.8.1/pkg/server/server.go
-https://github.com/Altinity/clickhouse-backup/blob/v2.8.1/pkg/backup/delete.go
+https://github.com/Altinity/clickhouse-backup/blob/v2.8.4/pkg/server/server.go
+https://github.com/Altinity/clickhouse-backup/blob/v2.8.4/pkg/backup/delete.go
 """
 
 from datetime import datetime, timezone
