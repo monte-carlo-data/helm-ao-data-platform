@@ -84,8 +84,13 @@ Broken entries and other formats still fail the existing checks.
 
 The backup container sets `S3_COMPRESSION_FORMAT=tar` so it uses the new
 format even before the generated configuration Secret refreshes. Changing
-the image or adding this setting restarts ClickHouse pods. For either upgrade,
-follow these steps.
+the image or adding this setting restarts ClickHouse pods.
+
+An explicit `clickhouse.backup.sidecar.image` setting overrides the new default.
+If you use a mirror, copy the 2.8.4 image with the digest from `values.yaml`
+and select it in step 3. If you keep 2.8.1 or 2.8.2, set `localCleanup.dryRun: true`
+before upgrading. Chart 6.7.0 rejects local deletion with either older image,
+even while paused. See [why the image matters](backup-local-cleanup.md).
 
 1. Apply `clickhouse.backup.schedule.suspend: true` in a **separate deployment
    that keeps the current chart version and other settings unchanged**. With Helm,
@@ -99,8 +104,34 @@ follow these steps.
    all ClickHouse pods to finish rolling and become ready. Do not combine the
    initial pause with this version change: that would restart pods before step 2.
    A single-copy installation is unavailable while its pod restarts.
-4. Apply `clickhouse.backup.schedule.suspend: false`. Confirm the next scheduled
-   backup completes; its success log includes `Format: tar, embedded.`
+4. Check the backup image on every copy before resuming. Keep database-disk
+   deletion in preview until every copy runs 2.8.4. Apply
+   `clickhouse.backup.schedule.suspend: false` and confirm the next scheduled
+   backup completes with `Format: tar, embedded.`
+
+### Rolling back below 6.7.0
+
+Returning to the 6.6.x default changes the backup image to 2.8.2 and restarts
+the ClickHouse pods again. Pause in a separate deployment and repeat the
+[idle check](#check-that-backup-work-has-stopped) before changing versions.
+
+- With Helm, roll back to the **paused** revision recorded in step 1.
+- With Terraform, keep `helm.clickhouse.backup.suspend = true` while applying
+  the older chart. In that same change remove any explicit 2.8.4 override in
+  `helm.clickhouse.backup.image` or select a digest the older chart accepts.
+  Older charts reject 2.8.4.
+
+Wait for every copy to be ready. Before resuming, set
+`clickhouse.backup.localCleanup.dryRun: true`. A failed S3 listing on older
+images can cause local cleanup to delete retained S3 data. Watch disk usage
+while the local records accumulate.
+
+Set `clickhouse.backup.cleanup.dryRun: true` too. Version 2.8.2 deletes S3
+data one file at a time. A wait measured on 2.8.4 can expire while the older
+software is still deleting, even if the backup Job succeeds. Before turning
+S3 deletion back on, [measure a full deletion](backup-cleanup.md#measure-the-first-deletion)
+on the older image and confirm it fits both the wait and the schedule.
+For charts below 6.2.0 also follow the format rollback steps below.
 
 ### Rolling back below 6.2.0
 
@@ -456,7 +487,8 @@ checks, and tests to run before enabling deletion.
 
 `clickhouse.backup.localCleanup` can remove older records from every database
 disk after a verified backup, while keeping the completed backups in S3. It
-is off by default. Start with a preview; the default keeps the latest two
+is off by default. Chart 6.7.0 requires Altinity 2.8.4 for deletion.
+Start with a preview. The default keeps the latest two
 successful UTC full-backup days and all their incrementals. See
 [database-disk record cleanup](backup-local-cleanup.md) for enabling removal,
 reading its separate results, and recovering a backup after its local records
@@ -524,12 +556,18 @@ the entry you checked. Verify the remote backup still exists before resuming.
 
 The backup image digest is pinned because the startup script and scheduler were
 tested against that exact build. A registry mirror is allowed if it serves the
-same digest. Within `charts/ao-data-platform`, update its default in `values.yaml`,
-the CI example in `ci/backup-values.yaml`, and validation and its error in
-`templates/_backup.tpl`. Also update chart assertions in `hack/tests/test_backup_chart.py`,
-the runtime default in `hack/tests/runtime/test_backup_runtime.py`, the CI pull
-in `.circleci/config.yml`, and version references in the scheduler, README, and
-backup docs.
+same digest. When changing the backup image:
+
+1. Under `charts/ao-data-platform`, update `values.yaml` and the digest-to-version
+   map in `templates/_backup.tpl`. Check the allowed versions for S3 and
+   database-disk deletion, their error messages and the condition that disables
+   metrics and profiling on the backup port without a password.
+2. Match the S3 deletion versions in `files/clickhouse-backup/backup_retention.py`.
+   The scheduled job must provide the expected version explicitly.
+3. Update the image pulls in `.circleci/config.yml`, the mirror and version
+   tests in `hack/tests`, and the README and backup guides. The runtime tests
+   use the chart default unless `BACKUP_TEST_IMAGE` selects a verified image.
+   Check that deletion uses batches and that recovery still works.
 
 For a ClickHouse server upgrade, keep `charts/ao-data-platform/values.yaml`, the CI pull, the runtime
 test's `CH_IMAGE` default, and the documented version together. Test the chosen

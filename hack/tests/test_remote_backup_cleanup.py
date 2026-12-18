@@ -194,6 +194,19 @@ class API:
 
 
 class ExecutionTests(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(retention.os.environ, {"BACKUP_CLEANUP_IMAGE_VERSION": "2.8.4"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_missing_image_version_allows_preview_but_stops_deletion(self):
+        del retention.os.environ["BACKUP_CLEANUP_IMAGE_VERSION"]
+        world = World()
+        self.assertEqual(world.run(execute=False)["delete"], [OLD_I, OLD])
+        with self.assertRaisesRegex(retention.BackupError, "BACKUP_CLEANUP_IMAGE_VERSION is missing"):
+            world.run()
+        self.assertEqual(world.writes(), [])
+
     def test_mixed_directory_and_tar_families_keep_same_backups_and_delete_in_dependency_order(self):
         for full_desc, incremental_desc in (("directory, embedded", "tar, embedded"),
                                             ("tar, embedded", "directory, embedded")):
@@ -430,7 +443,7 @@ class ExecutionTests(unittest.TestCase):
         world = World()
         world.versions = [[{"version": "2.8.1"}] for _ in world.versions]
         with mock.patch.dict(retention.os.environ, {"BACKUP_CLEANUP_IMAGE_VERSION": "2.8.1"}):
-            with self.assertRaisesRegex(retention.BackupError, "supported clickhouse-backup version"):
+            with self.assertRaisesRegex(retention.BackupError, "missing or unsupported"):
                 world.run()
         self.assertEqual(world.writes(), [])
 

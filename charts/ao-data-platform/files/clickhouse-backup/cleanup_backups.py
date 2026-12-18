@@ -6,7 +6,8 @@ must be readable. Only this scheduler's names are eligible; unrelated backups
 and required bases are preserved.
 
 The original count-and-age policy remains preview-only. The daily-weekly
-policy delegates to backup_retention, which checks every copy’s version before deletion.
+policy delegates to backup_retention, which checks every copy's version
+before each deletion.
 """
 
 from datetime import datetime, timedelta, timezone

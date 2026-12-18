@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import os
+import re
+import time
 import unittest
 from unittest import mock
 import uuid
@@ -188,6 +190,7 @@ except backup.BackupError as error:
     result = {'stopped': str(error)}
 print(json.dumps(result, sort_keys=True))
 """, CLEANUP_TIME=(anchor + timedelta(hours=12)).isoformat(), LATEST_BACKUP=latest,
+                             BACKUP_CLEANUP_IMAGE_VERSION=self.backup_image_version,
                              EXECUTE="1" if execute else "0",
                              EXPECT_MINIO_STOP="1" if expect_minio_stop else "0")
         return json.loads(output.splitlines()[-1])
@@ -195,6 +198,24 @@ print(json.dumps(result, sort_keys=True))
     def group_objects(self, snapshot, names):
         keys = set().union(*(self.created_backup_objects[name] for name in names))
         return {key: value for key, value in snapshot.items() if key in keys}
+
+    def delete_requests(self, storage):
+        # MinIO caches the counters for ten seconds. Unused operations have no row.
+        time.sleep(11)
+        metrics = self.runtime_python(storage, """
+import urllib.request
+with urllib.request.urlopen('http://127.0.0.1:9001/minio/v2/metrics/cluster', timeout=10) as response:
+    for line in response:
+        if line.startswith(b'minio_s3_requests_total{'):
+            print(line.decode().strip())
+""")
+        counts = {}
+        for line in metrics.splitlines():
+            labels, value = line.split("} ", 1)
+            api = re.search(r'\bapi="([^"]+)"', labels).group(1).lower()
+            counts[api] = counts.get(api, 0) + int(float(value))
+        self.assertTrue(counts, "Missing MinIO request counters")
+        return counts.get("deleteobject", 0), counts.get("deletemultipleobjects", 0)
 
     def test_remote_cleanup_removes_native_files_and_preserves_recovery(self):
         storage, credentials = self.start_s3()
@@ -246,16 +267,28 @@ print(json.dumps(files))
 """, OBJECT_KEYS=json.dumps(sorted(removed_objects))))
         self.assertTrue(any(name.endswith("serialization.json") for name in catalog_files),
                         "The fixture must include the native file omitted by the old deletion code")
-        self.assertTrue(any(key.startswith("test/native/") for key in removed_objects),
-                        "The deletion check must cover native data objects, not only catalog files")
+        native_count = sum(key.startswith("test/native/") for key in removed_objects)
+        self.assertGreater(native_count, 0, "The deletion check must cover native data objects")
         preview = self.remote_cleanup(storage, anchor, groups[-1][-1], execute=False)
         self.assertEqual(set(preview["delete"]), expired)
         self.assertEqual(preview["deleted"], [])
         self.assertEqual(self.snapshot(storage, credentials), before)
 
+        expect_batching = self.backup_image_version != "2.8.2"
+        if expect_batching:
+            singles_before, batches_before = self.delete_requests(storage)
         cleaned = self.remote_cleanup(storage, anchor, groups[-1][-1], execute=True)
         self.assertTrue(cleaned["completed"])
         self.assertEqual(set(cleaned["deleted"]), expired)
+        if expect_batching:
+            # Older releases already batch catalog deletions. Count single requests
+            # too so a regression to deleting native objects one by one fails here.
+            singles, batches = self.delete_requests(storage)
+            self.assertGreater(batches, batches_before)
+            self.assertLess(singles - singles_before, native_count / 2)
+            logs = runtime.docker("logs", databases[0].backup_container)
+            for warning in ("falling back to single DeleteObject calls", "retrying as two batches"):
+                self.assertNotIn(warning, logs.stdout + logs.stderr)
         for full, incremental in groups[:3]:
             self.assertLess(cleaned["deleted"].index(incremental), cleaned["deleted"].index(full))
         for copy in (0, 1):
@@ -296,8 +329,7 @@ print(json.dumps(files))
 
     def test_directory_full_with_tar_incrementals_restores_and_cleans_up_after_upgrade(self):
         storage, credentials = self.start_s3()
-        config_source, start_wrapper = self.config_source, self.start_wrapper
-        sidecars = {}
+        config_source = self.config_source
 
         def directory_source():
             source = config_source()
@@ -306,15 +338,10 @@ print(json.dumps(files))
             source["config.yml"] = yaml.safe_dump(config)
             return source
 
-        def remember_wrapper(database, root):
-            sidecars[database.name] = start_wrapper(database, root)
-            return sidecars[database.name]
-
         # Write the original backups with the previous official image.
         previous_image = "altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5"
-        with mock.patch.object(runtime, "BACKUP_IMAGE", previous_image), \
-                mock.patch.object(self, "config_source", side_effect=directory_source), \
-                mock.patch.object(self, "start_wrapper", side_effect=remember_wrapper):
+        with mock.patch.object(self, "documents", runtime.backup_documents(previous_image)), \
+                mock.patch.object(self, "config_source", side_effect=directory_source):
             databases = self.prepare_databases(storage, credentials)
         anchor, groups = self.seed_groups(storage, databases, (35, 34, 0), credentials)
         old_names = {name for group in groups for name in group}
@@ -334,7 +361,7 @@ print(json.dumps(files))
             config["s3"]["compression_format"] = rendered_format
             source["config.yml"] = yaml.safe_dump(config)
             runtime.project(directory, source)
-            runtime.docker("stop", "--time", "2", sidecars[database.name])
+            runtime.docker("stop", "--time", "2", database.backup_container)
             self.start_wrapper(database, database.root / "sidecar")
             self.client(storage, """
 import time

@@ -1099,6 +1099,13 @@ jobs:
           command: |
             RUN_BACKUP_RUNTIME=1 PYTHONDONTWRITEBYTECODE=1 /tmp/backup-runtime-tests/bin/python \
               -m unittest discover -s hack/tests/runtime -p 'test*runtime.py' -v
+      - run:
+          name: Check S3 cleanup and recovery with the previous supported image
+          no_output_timeout: 15m
+          command: |
+            BACKUP_TEST_IMAGE=altinity/clickhouse-backup:2.8.2@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5 \
+              RUN_BACKUP_RUNTIME=1 PYTHONDONTWRITEBYTECODE=1 /tmp/backup-runtime-tests/bin/python \
+              -m unittest discover -s hack/tests/runtime -p test_remote_backup_cleanup_runtime.py -v
 
   publish-dev:
     docker:

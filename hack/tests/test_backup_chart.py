@@ -520,23 +520,44 @@ class BackupChartTests(unittest.TestCase):
                 render(*settings, "clickhouse.backup.cleanup." + invalid)
         old_image = "altinity/clickhouse-backup:2.8.1@sha256:08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4"
         render(*settings, "clickhouse.backup.sidecar.image=" + old_image)
-        render("clickhouse.backup.sidecar.image=" + old_image,
-               "clickhouse.backup.localCleanup.enabled=true", "clickhouse.backup.localCleanup.dryRun=false")
         with self.assertRaisesRegex(AssertionError, "2.8.2 or 2.8.4 image digest"):
             render(*settings, "clickhouse.backup.sidecar.image=" + old_image,
                    "clickhouse.backup.cleanup.dryRun=false")
 
-    def test_previous_image_still_supports_s3_cleanup_from_a_mirror(self):
-        image = "mirror.example.org/backup@sha256:bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5"
-        docs = render("clickhouse.backup.sidecar.image=" + image,
-                      "clickhouse.backup.cleanup.enabled=true", "clickhouse.backup.cleanup.dryRun=false")
-        job = one(docs, "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
-        settings = {item["name"]: item.get("value") for item in job["containers"][0]["env"]}
-        self.assertEqual(settings["BACKUP_CLEANUP_IMAGE_VERSION"], "2.8.2")
-        spec = pod(one(docs, "ClickHouseInstallation"))
-        sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
-        self.assertEqual(sidecar["image"], image)
-        self.assertNotIn("API_ENABLE_METRICS", {item["name"] for item in sidecar["env"]})
+    def test_local_deletion_requires_the_fixed_image_even_from_a_mirror(self):
+        for digest in ("08016b048f7e6035c048501315c2a788e5a782f15f168e042c7bd48d5a388cc4",
+                       "bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5"):
+            with self.subTest(digest=digest):
+                options = ("clickhouse.backup.sidecar.image=mirror.example.org/backup@sha256:" + digest,
+                           "clickhouse.backup.localCleanup.enabled=true")
+                render(*options, "clickhouse.backup.localCleanup.dryRun=true")
+                with self.assertRaisesRegex(AssertionError, "Database-disk deletion requires Altinity 2.8.4"):
+                    render(*options, "clickhouse.backup.localCleanup.dryRun=false")
+
+    def test_mirrored_images_configure_s3_cleanup_and_protect_backup_endpoints(self):
+        images = {
+            "2.8.2": "bc32794f2bd95d780bf6a0fea093d0ee463ec8e7dc486ccb845ce47b3406fad5",
+            "2.8.4": "c824d641f17eed6ae600500ad0dc735a3bd61aa5606f23a402da4d916d95a054",
+        }
+        for version, digest in images.items():
+            with self.subTest(version=version):
+                image = "mirror.example.org/backup@sha256:" + digest
+                docs = render("clickhouse.backup.sidecar.image=" + image,
+                              "clickhouse.backup.cleanup.enabled=true", "clickhouse.backup.cleanup.dryRun=false",
+                              "clickhouse.backup.localCleanup.enabled=true",
+                              "clickhouse.backup.localCleanup.dryRun=" + str(version == "2.8.2").lower())
+                job = one(docs, "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+                settings = {item["name"]: item.get("value") for item in job["containers"][0]["env"]}
+                self.assertEqual(settings["BACKUP_CLEANUP_IMAGE_VERSION"], version)
+                spec = pod(one(docs, "ClickHouseInstallation"))
+                sidecar = next(c for c in spec["containers"] if c["name"] == "clickhouse-backup")
+                self.assertEqual(sidecar["image"], image)
+                env = {item["name"]: item.get("value") for item in sidecar["env"]}
+                for name in ("API_ENABLE_METRICS", "API_ENABLE_PPROF"):
+                    if version == "2.8.2":
+                        self.assertNotIn(name, env)
+                    else:
+                        self.assertEqual(env[name], "false")
 
     def test_long_s3_delete_wait_wires_both_limits_without_adding_another_job_budget(self):
         docs = render("clickhouse.backup.cleanup.enabled=true", "clickhouse.backup.cleanup.dryRun=false",

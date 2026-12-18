@@ -110,6 +110,7 @@ clickhouse:
       deleteTimeoutSeconds: 300
     localCleanup:
       # Remove older local records only when their completed S3 backups exist.
+      # Deletion requires Altinity 2.8.4. Keep dryRun true on older images.
       # Runs after a verified backup; every configured copy must be reachable.
       enabled: false
       dryRun: true

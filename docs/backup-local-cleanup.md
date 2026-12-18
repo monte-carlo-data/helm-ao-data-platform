@@ -5,12 +5,19 @@ where their data lives in S3. These files grow as backups are created or
 downloaded. `clickhouse.backup.localCleanup` can remove older records after a
 successful backup, while keeping the completed backups in S3.
 
-This option is off by default. It supports the stock Altinity
-2.8.1, 2.8.2 and 2.8.4 images and requires no new AWS permissions. Changing this option alone
-changes the backup Job scripts and schedule settings, not the ClickHouse or
-Keeper installation. Chart 6.7.0 changes the default image to 2.8.4. If you
-also upgrade the image, [pause the schedule](../README.md#ao-data-platform)
-before the upgrade because the ClickHouse pods restart.
+This option is off by default and requires no new AWS permissions. Previews
+work on Altinity 2.8.1, 2.8.2 and 2.8.4. **Use 2.8.4 for actual removal.**
+On either older image, a failed S3 listing during local removal can make a
+retained backup look absent. The tool can then delete its S3 data even though
+the backup still appears in the catalog. [Altinity 2.8.4](https://github.com/Altinity/clickhouse-backup/issues/1706)
+stops instead. A failed deletion in the action history
+[blocks further cleanup](#when-cleanup-stays-stopped).
+
+Chart 6.7.0 rejects local deletion on either older image, including mirrors.
+If you keep one, set `localCleanup.dryRun: true` before upgrading. Changing
+this setting alone leaves ClickHouse and Keeper running. Switching to the new
+default image restarts ClickHouse pods. Follow the
+[paused upgrade steps](clickhouse-backups.md#tracking-file-format-and-upgrades).
 
 ## Start with a preview
 
@@ -63,7 +70,7 @@ chains, checks every copy, and requires a matching completed S3 backup before
 each removal. These are different retention rules. See the upstream
 implementation:
 
-https://github.com/Altinity/clickhouse-backup/blob/v2.8.1/pkg/backup/delete.go#L199-L223
+https://github.com/Altinity/clickhouse-backup/blob/v2.8.4/pkg/backup/delete.go#L246-L271
 
 ## Enable removal
 

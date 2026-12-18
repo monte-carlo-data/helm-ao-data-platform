@@ -144,6 +144,10 @@ RUN_BACKUP_RUNTIME=1 python3 -m unittest discover \
 These checks use ClickHouse 26.4.3, the official pinned backup 2.8.4 image, and
 the scheduler's pinned Python image. The upgrade test writes directory backups
 with 2.8.2 and then uses 2.8.4 to extend, clean up and restore those sets.
+The S3 cleanup tests also run with 2.8.2 selected by `BACKUP_TEST_IMAGE`.
+On 2.8.4 the tests compare MinIO request counts before and after deletion
+and check for warnings about failed batches. Checking the removed files
+alone would miss a return to one request per file.
 The checks start only temporary local containers
 with generated credentials, without AWS calls. They test the actual rendered
 user files, missing and changing credentials, startup with unreachable S3,

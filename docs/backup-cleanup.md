@@ -80,7 +80,7 @@ First test with disposable backups and restore one that the preview keeps.
 Review the full preview for the deployment, then set `cleanup.dryRun: false`.
 The scheduler checks that every copy reports the configured Altinity version
 before and during removal. A mismatch stops deletion, including during upgrades.
-The 2.8.1 image remains supported for previews and local-only cleanup.
+The 2.8.1 image supports cleanup previews only.
 
 For each expired backup, dependent incrementals come before their full backup:
 
@@ -89,7 +89,7 @@ For each expired backup, dependent incrementals come before their full backup:
    still exists. Records already removed by local cleanup are expected.
 3. Confirm those records are absent, then ask the backup software to remove
    the S3 backup. A remote deletion from a copy with matching local records can
-   otherwise leave native data behind, even with the fixed software. If the
+   otherwise leave native data behind on both 2.8.2 and 2.8.4. If the
    run stops after removing local records, the completed S3 backup remains
    intact for recovery and the next cleanup run. Removing S3 first would
    instead leave local-only records that keep their base set and need manual
@@ -265,6 +265,19 @@ For two copies on that four-hour interval (14400 seconds), with the default
 | Disabled | 3540 seconds | 2988 seconds |
 | Enabled with its default 1800 seconds | 1740 seconds | 1188 seconds |
 
+[Altinity measured](https://github.com/Altinity/clickhouse-backup/releases/tag/v2.8.4)
+about 10 seconds for 10,000 objects with batching. In separate AWS tests on
+2.8.4, deleting a generated full backup with about 372,000 data files took
+**6 minutes 14 seconds** with grouped tracking files (`tar`) and **26 minutes
+54 seconds** with separate tracking files (`directory`). Both exceeded the
+default 300 seconds. The number of objects and the layout matter even for
+small files. These are single-run examples, not predictions for your bucket.
+
+The directory example exceeds the 1188-second ceiling above. While older
+backups remain, consider temporarily disabling database-disk cleanup or
+reducing its time allowance. Increase the S3 cleanup allowance along with
+the wait. Measure backup durations before taking time away from backups.
+
 With both cleanups enabled at their default 1800-second allowances, the Job
 deadline is 14460 seconds, one minute beyond the four-hour interval. The chart's
 NOTES warn about this combination; adjust the allowances as described in
@@ -284,10 +297,13 @@ reduce it without measuring backup durations first.
 If no remote-deletion timings exist yet, use an attended first run rather than
 guessing a longer wait:
 
-1. Review a successful `daily-weekly` preview, then enable deletion with
-   `cleanup.deleteTimeoutSeconds: 300`. Keep enough total cleanup time for the
-   checks above, and choose a window in which you can watch the result. This is a
-   real removal of the previewed backups, not a timing-only check.
+1. Review a successful `daily-weekly` preview. **Before enabling deletion**,
+   read `/backup/list/remote` on one copy. Record the `desc` of each full backup
+   on the preview's `delete` list. Older `directory, embedded` backups can take
+   much longer than `tar, embedded` backups. Allow for the slower format while
+   any remain. If you have no timings, watch the first run with
+   `cleanup.deleteTimeoutSeconds: 300` and enough total time for the checks
+   above. This run actually removes the selected backups.
 2. If the report shows `response_status: unknown`, pause the schedule before its
    next trigger. Do not resend the deletion or restart its backup container. The
    server may keep deleting after the caller's five-minute wait ends. Use
@@ -422,11 +438,14 @@ removes the abandoned incremental's objects without changing its full base.
 The default Altinity 2.8.4 image sends up to 1,000 files per S3 delete request.
 It can clean up both earlier directory backups and backups with tracking files
 grouped in tar archives. No existing backup needs to be rewritten. Large
-directory backups can still take longer to read. Measure deletion time on
-disposable backups before setting `cleanup.deleteTimeoutSeconds`.
+directory backups can still take longer to read. Choose the wait using the
+[first-deletion procedure](#measure-the-first-deletion).
 
-An explicit 2.8.2 pin retains the earlier one-file-at-a-time behavior. Both
-versions include the fix for files named `serialization.json`. The tool's
+An explicit 2.8.2 image still deletes S3 data one file at a time. On 2.8.1
+or 2.8.2 a failed S3 listing during independent database-disk cleanup can
+remove data from a retained backup. Keep that option in
+[preview](backup-local-cleanup.md) on those versions. Both 2.8.2 and 2.8.4
+include the fix for files named `serialization.json`. The tool's
 built-in keep-counts remain zero. The scheduler selects whole backup sets.
 
 https://github.com/Altinity/clickhouse-backup/releases/tag/v2.8.4

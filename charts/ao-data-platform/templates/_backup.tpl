@@ -35,6 +35,9 @@
 {{- if not $b.user.secret -}}{{- fail "clickhouse.backup.user.secret must name the backup credentials Secret." -}}{{- end -}}
 {{- $imageVersion := include "ao-data-platform.backupImageVersion" . -}}
 {{- if not $imageVersion -}}{{- fail "clickhouse.backup.sidecar.image must use a verified Altinity 2.8.1, 2.8.2 or 2.8.4 digest. Another registry or repository is allowed." -}}{{- end -}}
+{{- if and $b.localCleanup.enabled (not $b.localCleanup.dryRun) (has $imageVersion (list "2.8.1" "2.8.2")) -}}
+{{- fail "Database-disk deletion requires Altinity 2.8.4. Older images can remove a retained backup's S3 data if listing backups fails. Use the verified 2.8.4 image or set clickhouse.backup.localCleanup.dryRun=true." -}}
+{{- end -}}
 {{- if not $b.probe.secret -}}{{- fail "clickhouse.backup.probe.secret is required." -}}{{- end -}}
 {{- if not (regexMatch "^[a-zA-Z0-9._-]+$" (toString $b.api.passwordRevision)) -}}{{- fail "clickhouse.backup.api.passwordRevision must be a nonempty revision using letters, digits, dots, underscores, or hyphens." -}}{{- end -}}
 {{- $externalAPI := not (empty (dig "secretStoreRef" "name" "" ($b.api.externalSecret | default dict))) -}}
@@ -183,7 +186,7 @@ api:
   env:
     - name: API_USERNAME
       value: backup
-    {{- if eq (include "ao-data-platform.backupImageVersion" .) "2.8.4" }}
+    {{- if not (has (include "ao-data-platform.backupImageVersion" .) (list "2.8.1" "2.8.2")) }}
     # Altinity 2.8.4 exempts these endpoints from API password checks.
     - name: API_ENABLE_METRICS
       value: "false"
